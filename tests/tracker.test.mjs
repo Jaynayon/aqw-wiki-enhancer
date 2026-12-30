@@ -148,7 +148,7 @@ test('nested item pages with multiple locations still cache their own result', a
   const html = detail(undefined, undefined, 'weapons/swords').replace('Location:', 'Locations:');
   const p = await open(t, '/example-sword', html);
   assert.equal(await count(p), 1);
-  assert.equal(await p.evaluate(() => JSON.parse(localStorage.getItem('aqw-rare-tracker:v1'))['/example-sword'].state), 'candidate');
+  assert.equal(await p.evaluate(() => JSON.parse(localStorage.getItem('aqw-rare-tracker:v1:item:/example-sword')).state), 'candidate');
   assert.deepEqual(await calls(p), []);
 });
 
@@ -187,6 +187,54 @@ test('visible rows deduplicate, preserve official icons, pace requests and reuse
   assert.equal(await count(p), 2);
   await p.clock.fastForward(3601000);
   assert.equal(await count(p), 0);
+});
+
+test('500 legacy results plus new checks survive reload without any automatic requests', async t => {
+  const slugs = Array.from({ length: 500 }, (_, i) => 'cached-' + i);
+  const p = await open(t, '/new-releases', listing(
+    slugs.slice(0, 250).map(row).join('') + row('new-a'),
+    slugs.slice(250).map(row).join('') + row('new-b')
+  ));
+  await p.evaluate(slugs => {
+    const time = Date.now();
+    localStorage.setItem('aqw-rare-tracker:v1', JSON.stringify(Object.fromEntries(
+      slugs.map(s => ['/' + s, { state: 'other', time }])
+    )));
+    localStorage.setItem('aqw-rare-tracker:v1:auto', 'true');
+  }, slugs);
+  await reloadTracker(p, { '/new-a': detail(), '/new-b': detail('Unclear') });
+  await p.clock.runFor(4500);
+  assert.deepEqual(await calls(p), ['/new-a', '/new-b']);
+  assert.deepEqual(await markers(p), [complete, complete]);
+  assert.equal(await p.evaluate(() => localStorage.getItem('aqw-rare-tracker:v1')), null);
+  await reloadTracker(p);
+  await p.clock.runFor(10000);
+  assert.deepEqual(await calls(p), []);
+  assert.deepEqual(await markers(p), [complete, complete]);
+  assert.match(await p.locator('#second .aqw-summary').textContent(), /251\/251 checked · 1 unknown/);
+});
+
+test('persistent cache removes expired results then evicts the oldest above 10,000', async t => {
+  const p = await open(t, '/new-releases', listing(row('new') + row('next'), ''),
+    { '/new': detail(), '/next': detail() });
+  await p.evaluate(() => {
+    const prefix = 'aqw-rare-tracker:v1:item:/';
+    const time = Date.now();
+    const value = JSON.stringify({ state: 'other', time });
+    for (let i = 0; i < 9998; i++) localStorage.setItem(prefix + i, value);
+    localStorage.setItem(prefix + 'oldest', JSON.stringify({ state: 'other', time: time - 60000 }));
+    localStorage.setItem(prefix + 'expired', JSON.stringify({ state: 'candidate', time: time - 3600000 }));
+  });
+  await reloadTracker(p, { '/new': detail(), '/next': detail() });
+  const stored = () => p.evaluate(() => {
+    const prefix = 'aqw-rare-tracker:v1:item:/';
+    const keys = Object.keys(localStorage).filter(k => k.startsWith(prefix));
+    return [keys.length, ...['expired', 'oldest', 'new', 'next'].map(s => keys.includes(prefix + s))];
+  });
+  await scan(p);
+  assert.deepEqual(await stored(), [10000, false, true, true, false]);
+  await p.clock.runFor(2500);
+  assert.deepEqual(await stored(), [10000, false, false, true, true]);
 });
 
 test('missing and ambiguous rarity stay checked and unknown across reloads for six hours', async t => {

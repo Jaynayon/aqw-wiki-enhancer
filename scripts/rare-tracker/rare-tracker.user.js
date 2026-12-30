@@ -47,6 +47,8 @@
   if (!listing && !isItemRoute()) return;
 
   const key = 'aqw-rare-tracker:v1';
+  const itemPrefix = key + ':item:';
+  const cacheLimit = 10_000;
   const hour = 3600000;
   const ttl = { candidate: hour, other: 6 * hour, retired: 6 * hour, unknown: 6 * hour };
   const categories = new Set([
@@ -118,7 +120,8 @@
     catch { return fallback; }
   }
   function write(keyName, data) {
-    try { localStorage.setItem(keyName, JSON.stringify(data)); } catch { /* memory only */ }
+    try { localStorage.setItem(keyName, JSON.stringify(data)); return true; }
+    catch { return false; }
   }
   function fresh(entry) {
     const now = Date.now();
@@ -128,17 +131,65 @@
     }
     return now - entry.time < ttl[entry.state];
   }
-  function load() {
-    return new Map(Object.entries(read(key, {})).filter(([, e]) => fresh(e)));
-  }
   const detailState = listing ? null : inspect(document);
   if (!listing && !detailState) return;
-  let cache = load();
+  const cache = new Map();
+  const persisted = new Set();
+
+  function discard(url) {
+    try { localStorage.removeItem(itemPrefix + url); } catch { return; }
+    persisted.delete(url);
+  }
+
+  // Eviction affects disk only. Keep fresh evidence for the current scan.
+  function trim() {
+    if (persisted.size <= cacheLimit) return;
+    let oldest;
+    for (const url of persisted) {
+      const entry = cache.get(url);
+      if (!fresh(entry)) discard(url);
+      else if (!oldest || entry.time < cache.get(oldest).time) oldest = url;
+    }
+    if (persisted.size > cacheLimit && oldest) discard(oldest);
+  }
+
+  function load() {
+    const legacy = read(key, null);
+    let names;
+    try {
+      // A single detail page only needs the full index when eviction is possible.
+      if (!listing && !legacy && localStorage.length < cacheLimit) return;
+      names = Object.keys(localStorage);
+    } catch { return; }
+    for (const name of names) {
+      if (!name.startsWith(itemPrefix)) continue;
+      const url = name.slice(itemPrefix.length);
+      const entry = read(name, null);
+      if (!fresh(entry)) { discard(url); continue; }
+      cache.set(url, entry);
+      persisted.add(url);
+      trim();
+    }
+    if (!legacy) return;
+    // Migrate the old shared object without losing it if storage fills up.
+    let migrated = true;
+    for (const [url, entry] of Object.entries(legacy)) {
+      if (!fresh(entry) || cache.get(url)?.time >= entry.time) continue;
+      cache.set(url, entry);
+      if (write(itemPrefix + url, entry)) persisted.add(url);
+      else migrated = false;
+      trim();
+    }
+    if (migrated) {
+      try { localStorage.removeItem(key); } catch { /* retry on next load */ }
+    }
+  }
+  load();
   function save(url, state, retryAt) {
-    cache.set(url, { state, time: Date.now(), retryAt });
-    const entries = [...cache].filter(([, e]) => fresh(e))
-      .sort((a, b) => b[1].time - a[1].time).slice(0, 500);
-    write(key, Object.fromEntries(entries));
+    const entry = { state, time: Date.now(), retryAt };
+    cache.set(url, entry);
+    if (write(itemPrefix + url, entry)) persisted.add(url);
+    trim();
   }
 
   root.dataset.rareTracker = '1';
@@ -482,12 +533,17 @@
   }
   window.addEventListener('storage', event => {
     if (event.key === autoKey || event.key === null) auto = read(autoKey, false) === true;
-    if (event.key === key) {
-      const stored = load();
-      for (const [url, entry] of cache) {
-        if (entry.retryAt && !stored.has(url)) stored.set(url, entry);
+    if (event.key === null) {
+      persisted.clear();
+      cache.clear();
+    } else if (event.key.startsWith(itemPrefix)) {
+      const url = event.key.slice(itemPrefix.length);
+      const entry = read(event.key, null);
+      if (!fresh(entry)) persisted.delete(url);
+      else {
+        cache.set(url, entry);
+        persisted.add(url);
       }
-      cache = stored;
     }
     if (event.key === key + ':resume') stopped = true;
     update();

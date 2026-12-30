@@ -35,7 +35,9 @@ Reloading the page keeps fresh results, including unknowns. Going Rare results l
 
 Start **Check this tab** on one date, switch dates and start another scan. Manual scans continue across date changes. An amber spinner beside a date marks the current request. A blue ring marks a queued scan. Hover over either indicator for its meaning. A green circle with a white checkmark means every item on that date has been checked, including any unknown results. Idle, incomplete dates have no indicator.
 
-Each date shows its own activity. The scans take turns, sharing one request at a time with at least two seconds between starts. A result can satisfy multiple dates listing the same item. Switching to another browser tab pauses new requests until you return. With automatic checks enabled, reloading resumes unfinished dates from the latest 500 cached results. Large listings can take several minutes and older results may be evicted.
+Each date shows its own activity. The scans take turns, sharing one request at a time with at least two seconds between starts. A result can satisfy multiple dates listing the same item. Switching to another browser tab pauses new requests until you return.
+
+The tracker saves each result immediately and keeps up to 10,000 items across reloads. Fresh results from the previous 500-item cache carry over automatically. With automatic checks enabled, a reload requests only missing or expired items. If browser storage is full or disabled, unsaved results last only for the current page.
 
 The script uses only the HTTPS Wiki host and has no runtime dependencies. Results and the automatic check preference use the Wiki origin's local storage. This development build has not been published.
 
