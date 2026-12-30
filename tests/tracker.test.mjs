@@ -14,11 +14,13 @@ const detail = (value = 'Rare Rarity', icon = 'aclarge', trail = 'armors') => `
   <strong>Rarity:</strong> ${value}<br><strong>Description:</strong> Example</p>
   <a href="/other">Related</a>${marker('raresmall')}</div>`;
 const row = url => `<a href="/${url}">${url}</a>${marker('acsmall')}<br>`;
-const listing = (rows, more = row('blade')) => `<div id="page-content"><div class="yui-navset">
-  <ul class="yui-nav"><li><a><em>12/23/26</em></a></li><li><a><em>12/24/26</em></a></li></ul>
+const listing = (rows, more = row('blade'), third = '') => `<div id="page-content"><div class="yui-navset">
+  <ul class="yui-nav"><li><a><em>12/23/26</em></a></li><li><a><em>12/24/26</em></a></li>
+  ${third && '<li><a><em>12/25/26</em></a></li>'}</ul>
   <div class="yui-content"><div id="first"><strong>Armors</strong><br>
   ${rows}<strong>NPCs</strong>${row('npc')}</div>
   <div id="second" style="display:none"><strong>Swords</strong>${more}</div>
+  ${third && `<div id="third" hidden><strong>Armors</strong>${third}</div>`}
   </div></div></div>`;
 let browser;
 before(async () => {
@@ -171,7 +173,7 @@ test('retired, ambiguous, non-item and non-exact values stay unmarked', async t 
 
 test('visible rows deduplicate, preserve official icons, pace requests and reuse cache', async t => {
   const p = await open(t, '/new-releases', listing(row('a') + row('a#part') +
-    '<a href="/old">old</a>' + marker('raresmall') + '<br>' + row('b')),
+    '<a href="/old">old</a>' + marker('raresmall') + '<br>' + row('b'), ''),
     { '/a': detail(), '/b': detail('Rare Rarity', 'rarelarge') }, true);
   await p.waitForSelector('.aqw-going-rare');
   assert.equal(await count(p), 2);
@@ -188,7 +190,7 @@ test('visible rows deduplicate, preserve official icons, pace requests and reuse
 });
 
 test('missing and ambiguous rarity stay checked and unknown across reloads for six hours', async t => {
-  const p = await open(t, '/new-releases', listing(row('missing') + row('ambiguous') + row('known')), {
+  const p = await open(t, '/new-releases', listing(row('missing') + row('ambiguous') + row('known'), row('missing')), {
     '/missing': detail().replace('Rarity:', 'Notes:'),
     '/ambiguous': detail('Unclear'),
     '/known': detail()
@@ -202,7 +204,7 @@ test('missing and ambiguous rarity stay checked and unknown across reloads for s
   await reloadTracker(p);
   await p.clock.runFor(2500);
   assert.equal(await summary(), before);
-  assert.deepEqual(await markers(p), [complete, '']);
+  assert.deepEqual(await markers(p), [complete, complete]);
   assert.equal(await count(p), 1);
   assert.deepEqual(await calls(p), []);
   await p.locator('#first button', { hasText: 'Disable automatic checks' }).click();
@@ -245,19 +247,20 @@ test('a throttled unknown expires with the server cooldown across reloads', asyn
   assert.ok(await p.getByRole('button', { name: 'Check this tab' }).isEnabled());
 });
 
-test('switching dates discards pending automatic work and reports timeouts', async t => {
+test('switching dates keeps automatic work queued and reports timeouts', async t => {
   const p = await open(t, '/new-releases', listing(row('a') + row('b')),
-    { '/a': detail(), '/blade': 'timeout' }, true);
+    { '/a': detail(), '/blade': 'timeout', '/b': detail() }, true);
   await p.waitForSelector('.aqw-going-rare');
   await p.evaluate(() => { first.hidden = true; second.style.display = ''; });
   await p.locator('#second a').focus();
   await p.clock.runFor(12500);
-  assert.deepEqual(await calls(p), ['/a', '/blade']);
+  assert.deepEqual(await calls(p), ['/a', '/blade', '/b']);
+  assert.deepEqual(await markers(p), [complete, complete]);
   assert.match(await p.locator('#second [role=status]').innerText(), /1 unknown/);
 });
 
 test('offline response stays unknown, throttling stops the remaining queue', async t => {
-  const p = await open(t, '/new-releases', listing(row('a') + row('b') + row('c')),
+  const p = await open(t, '/new-releases', listing(row('a') + row('b') + row('c'), row('b')),
     { '/a': 'fail', '/b': 429, '/c': detail() }, true);
   await p.waitForFunction(() => calls.length > 0);
   await p.clock.runFor(6000);
@@ -283,14 +286,38 @@ test('manual scan covers offscreen rows while automatic checks remain off', asyn
   assert.equal(await count(p), 1);
 });
 
-test('automatic checks stop at twenty even when more rows are visible', async t => {
+test('automatic checks continue beyond twenty and include offscreen items', async t => {
   const slugs = Array.from({length: 21}, (_, i) => 'item-' + i);
-  const p = await open(t, '/new-releases', listing(slugs.map(row).join('')),
+  const p = await open(t, '/new-releases', listing('<div style="height:1500px"></div>' + slugs.map(row).join(''), ''),
     Object.fromEntries(slugs.map(s => ['/' + s, detail('Common Rarity')])), true);
-  await p.waitForFunction(() => calls.length > 0);
   await p.clock.runFor(45000);
-  assert.equal((await calls(p)).length, 20);
-  assert.match(await p.locator('#first [role=status]').innerText(), /Auto limit/);
+  assert.deepEqual(await calls(p), slugs.map(s => '/' + s));
+  assert.deepEqual(await markers(p), [complete]);
+});
+
+test('automatic checks resume partial dates, start hidden dates and skip completed dates on reload', async t => {
+  const p = await open(t, '/new-releases', listing(
+    row('done') + row('unknown'), row('cached') + row('a') + row('shared'), row('b') + row('shared') + row('c')
+  ));
+  await p.evaluate(() => {
+    const time = Date.now();
+    localStorage.setItem('aqw-rare-tracker:v1', JSON.stringify({
+      '/done': { state: 'candidate', time }, '/unknown': { state: 'unknown', time },
+      '/cached': { state: 'other', time }
+    }));
+    localStorage.setItem('aqw-rare-tracker:v1:auto', 'true');
+  });
+  await reloadTracker(p, { '/a': detail(), '/b': detail(), '/shared': detail(), '/c': detail() });
+  const queued = 'Rare Tracker · Queued';
+  assert.deepEqual(await markers(p), [complete, queued, queued]);
+  await p.clock.runFor(8500);
+  assert.deepEqual(await calls(p), ['/a', '/b', '/shared', '/c']);
+  assert.ok(await p.evaluate(() => calls.slice(1).every(([, time], i) => time - calls[i][1] >= 2000)));
+  assert.deepEqual(await markers(p), [complete, complete, complete]);
+  await reloadTracker(p);
+  await p.clock.runFor(5000);
+  assert.deepEqual(await calls(p), []);
+  assert.deepEqual(await markers(p), [complete, complete, complete]);
 });
 
 test('default OFF blocks visibility, hover and focus until explicit opt-in', async t => {

@@ -281,7 +281,7 @@
     const progress = bar.querySelector('progress');
     progress.max = items.size;
     const group = { panel, date, items, rareCount, unknownCount, checkedCount, progress, activity, check, refresh, toggle,
-      indicator, manual: false, refreshUrls: new Set(), count: 0 };
+      indicator, manual: false, refreshUrls: new Set() };
     panels.push(group);
     check.onclick = () => {
       group.manual = !group.manual;
@@ -395,8 +395,6 @@
     if (document.hidden && group.pending) return 'Paused while this page is hidden';
     if (group.complete) return '';
     if (group.manual) return 'Manual scan · Queued';
-    if (!auto) return '';
-    if (group.count >= 20) return 'Auto limit reached · Use Check this tab to continue';
     return group.pending ? 'Automatic checks · Queued' : '';
   }
 
@@ -422,7 +420,6 @@
       const group = panels[index];
       const { panel, items, check, refresh, toggle } = group;
       const shown = panel.getClientRects().length > 0;
-      const automatic = shown && auto && group.count < 20;
       if (stopped) {
         group.manual = false;
         group.refreshUrls.clear();
@@ -440,9 +437,10 @@
           if (state === 'candidate') matches++;
           continue;
         }
-        const score = (automatic || group.manual) && links.includes(priority) ? 3 :
-          automatic && links.some(l => visible.has(l)) ? 2 :
-          group.manual ? 1 : 0;
+        // Visibility affects priority within a date, never eligibility across dates.
+        if (stopped || !(auto || group.manual)) continue;
+        const score = links.includes(priority) ? 3 :
+          auto && links.some(l => visible.has(l)) ? 2 : 1;
         if (score > best) {
           best = score;
           selected = url;
@@ -468,7 +466,6 @@
         const { group, url } = job;
         nextPanel = (job.index + 1) % panels.length;
         active = { owner: group, name: clean(group.items.get(url)[0].textContent), manual: group.manual };
-        if (!group.manual) group.count++;
         lookup(url);
       }
     }

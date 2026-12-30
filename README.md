@@ -26,7 +26,7 @@ Only New Releases supports listing scans. Known catalogs such as Armors and Swor
 **Automatic checks are OFF by default.** The tracker can still display cached results and inspect an item page you open without making background requests. The toolbar shows Going Rare and unknown counts alongside the checked total. The automatic checks button shows the available action. During scans, a thin progress bar and a status line show progress and current activity.
 
 - **Check this tab** scans unchecked items, including offscreen rows. **Refresh** rechecks the whole date, skipping requests still on cooldown. Neither action enables automatic checks.
-- **Enable automatic checks** scans visible rows, prioritizing hover and keyboard focus. Automatic checks stop at 20 requests per date per page load. Your selection persists across visits.
+- **Enable automatic checks** queues every incomplete release date, including hidden dates and offscreen rows. The tracker skips completed dates and checks only missing or expired results. Visible rows, hover and keyboard focus influence the order within a date. Your selection persists across visits.
 - **Disable automatic checks** stops automatic scheduling. **Cancel scan** stops manual scheduling for that date. A request already sent can finish, and the tracker identifies it until it ends.
 
 Reloading the page keeps fresh results, including unknowns. Going Rare results last one hour. Known non-matches and pages with missing or ambiguous rarity last six hours. Failed requests and timeouts stay unknown for five minutes across reloads, unless the Wiki imposes a separate cooldown. Unknowns count as checked and never receive a badge.
@@ -35,7 +35,7 @@ Reloading the page keeps fresh results, including unknowns. Going Rare results l
 
 Start **Check this tab** on one date, switch dates and start another scan. Manual scans continue across date changes. An amber spinner beside a date marks the current request. A blue ring marks a queued scan. Hover over either indicator for its meaning. A green circle with a white checkmark means every item on that date has been checked, including any unknown results. Idle, incomplete dates have no indicator.
 
-Each date shows its own activity. The scans take turns, sharing one request at a time with at least two seconds between starts. A result can satisfy multiple dates listing the same item. Switching to another browser tab pauses new requests until you return.
+Each date shows its own activity. The scans take turns, sharing one request at a time with at least two seconds between starts. A result can satisfy multiple dates listing the same item. Switching to another browser tab pauses new requests until you return. With automatic checks enabled, reloading resumes unfinished dates from the latest 500 cached results. Large listings can take several minutes and older results may be evicted.
 
 The script uses only the HTTPS Wiki host and has no runtime dependencies. Results and the automatic check preference use the Wiki origin's local storage. This development build has not been published.
 
