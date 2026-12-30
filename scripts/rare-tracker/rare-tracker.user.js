@@ -323,7 +323,8 @@
     <progress hidden aria-label="Items checked"></progress>
     <div class="aqw-actions">
       <button type="button">Check this tab</button>
-      <button type="button">Refresh</button><button type="button"></button>
+      <button type="button" title="Recheck all items in this tab.">Refresh</button>
+      <button type="button"></button>
     </div>`;
     panel.prepend(bar);
     const [check, refresh, toggle] = bar.querySelectorAll('button');
@@ -430,8 +431,9 @@
     }
   }
 
-  function label(el, text) {
+  function label(el, text, tooltip) {
     if (el.textContent !== text) el.textContent = text;
+    if (tooltip && el.title !== tooltip) el.title = tooltip;
   }
 
   function activityText(group) {
@@ -505,10 +507,12 @@
       label(group.unknownCount, `${unknown} unknown`);
       label(group.checkedCount, `${checked}/${items.size} checked`);
       group.progress.value = checked;
-      label(check, group.manual ? 'Cancel scan' : 'Check this tab');
+      if (group.manual) label(check, 'Cancel scan', 'Stop the manual scan for this tab.');
+      else label(check, 'Check this tab', 'Check only the remaining items in this tab.');
       check.disabled = stopped || group.complete;
       refresh.disabled = stopped || !checked || group.manual;
-      label(toggle, auto ? 'Disable automatic checks' : 'Enable automatic checks');
+      if (auto) label(toggle, 'Disable automatic checks', 'Stop automatic checks across all tabs.');
+      else label(toggle, 'Enable automatic checks', 'Automatically check remaining items across all tabs.');
     }
     if (!active && !document.hidden && !stopped && job) {
       if (Date.now() < nextStart) {

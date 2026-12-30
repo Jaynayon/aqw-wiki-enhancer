@@ -377,11 +377,15 @@ test('default OFF blocks visibility, hover and focus until explicit opt-in', asy
   await p.clock.runFor(31000);
   assert.deepEqual(await calls(p), []);
   assert.equal(await p.locator('#first .aqw-activity').innerText(), '');
+  const toggle = p.locator('#first .aqw-actions button').last();
+  assert.equal(await toggle.getAttribute('title'), 'Automatically check remaining items across all tabs.');
   await p.getByRole('button', {name: 'Enable automatic checks'}).click();
+  assert.equal(await toggle.getAttribute('title'), 'Stop automatic checks across all tabs.');
   await p.waitForFunction(() => calls.length === 1);
   assert.match(await status.innerText(), /Automatic check .*Checking a/);
   assert.equal(await p.evaluate(() => localStorage.getItem('aqw-rare-tracker:v1:auto')), 'true');
   await p.getByRole('button', {name: 'Disable automatic checks'}).click();
+  assert.equal(await toggle.getAttribute('title'), 'Automatically check remaining items across all tabs.');
   assert.match(await status.innerText(), /Finishing a/);
   await p.clock.runFor(12000);
   assert.deepEqual(await calls(p), ['/a']);
@@ -393,11 +397,16 @@ test('default OFF blocks visibility, hover and focus until explicit opt-in', asy
 test('manual work and cancellation are visible separately from the setting', async t => {
   const p = await open(t, '/new-releases', listing(row('a') + row('b')), { '/a': 'timeout' });
   const status = p.locator('#first [role=status]');
-  await p.getByRole('button', { name: 'Check this tab' }).click();
+  const check = p.getByRole('button', { name: 'Check this tab' });
+  assert.equal(await check.getAttribute('title'), 'Check only the remaining items in this tab.');
+  assert.equal(await p.getByRole('button', { name: 'Refresh' }).getAttribute('title'), 'Recheck all items in this tab.');
+  await check.click();
+  assert.equal(await p.getByRole('button', { name: 'Cancel scan' }).getAttribute('title'), 'Stop the manual scan for this tab.');
   assert.match(await status.innerText(), /Manual scan .*Checking a/);
   assert.ok(await p.getByRole('button', { name: 'Enable automatic checks' }).isVisible());
   assert.ok(await p.locator('#first progress').isVisible());
   await p.getByRole('button', { name: 'Cancel scan' }).click();
+  assert.equal(await check.getAttribute('title'), 'Check only the remaining items in this tab.');
   assert.match(await status.innerText(), /Finishing a/);
   await p.clock.runFor(12000);
   assert.deepEqual(await calls(p), ['/a']);
