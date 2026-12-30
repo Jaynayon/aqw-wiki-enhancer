@@ -144,6 +144,101 @@ test('New Releases counts missing rarity as unknown and still checks late fields
   assert.match(await p.locator('#first .aqw-summary').innerText(), /1 Going Rare · 2\/2 checked · 1 unknown/);
 });
 
+test('both filters hide everything before Items and restore the full date when cleared', async t => {
+  const intro = '<p><strong>Change Log:</strong></p><ul><li>Double Gold</li></ul>' +
+    '<strong>Character Page Badges</strong><br><a href="/charpage:801">Badge</a>' + marker('acsmall') +
+    '<p><strong>Shops</strong><br><a href="/shop">Shop</a> <em>Updated</em></p>' +
+    '<p><span><strong>Items</strong></span></p><strong>Armors</strong>';
+  const html = listing(row('rare') + '<p><strong>Misc. Items</strong><br>' + row('missing') + '</p>')
+    .replace('<strong>Armors</strong>', intro);
+  const p = await open(t, '/new-releases', html, { '/rare': detail(), '/missing': detail('') });
+  await scan(p);
+  await p.clock.runFor(2200);
+  const headings = () => p.locator('#first strong:visible').allTextContents();
+  const original = await headings();
+  for (const [kind, category] of [['matches', 'Armors'], ['unknown', 'Misc. Items']]) {
+    await p.locator('#first .aqw-' + kind).click();
+    assert.deepEqual(await headings(), ['Items', category]);
+    assert.equal(await p.locator('#first a:visible').count(), 1);
+    assert.equal(await p.locator('#first img:visible').count(), 1);
+    assert.ok(await p.locator('#first ul').isHidden());
+    assert.ok(await p.locator('#first .aqw-actions').isVisible());
+  }
+  await p.locator('#first .aqw-unknown').click();
+  assert.deepEqual(await headings(), original);
+  assert.ok(await p.locator('#first ul').isVisible());
+  assert.ok(await p.locator('#first em').isVisible());
+  assert.deepEqual(await calls(p), ['/rare', '/missing']);
+});
+
+test('counts filter original Wiki rows by date while scans continue and restore them on Escape', async t => {
+  const p = await open(t, '/new-releases', listing(
+    row('missing') + row('rare') + row('rare#duplicate') + row('unclear') +
+    '<p><a name="space"></a></p><strong>Swords</strong><br>' +
+    '<a href="/ordinary">ordinary</a> ' + marker('acsmall') + ' <em>Updated</em><br>' +
+    '<a href="/retired">retired</a>' + marker('raresmall'),
+    row('second-only') + row('missing')
+  ), {
+    '/missing': detail().replace('Rarity:', 'Notes:'), '/rare': detail(),
+    '/unclear': detail('Unclear'), '/ordinary': detail('Common Rarity')
+  });
+  const unknown = p.locator('#first .aqw-unknown');
+  const rare = p.locator('#first .aqw-matches');
+  const visible = () => p.locator('#first a[href]:visible').allTextContents();
+  const original = await visible();
+  await unknown.click();
+  assert.deepEqual(await visible(), []);
+  assert.deepEqual(await calls(p), []);
+  await scan(p);
+  await p.clock.runFor(6500);
+  assert.deepEqual(await visible(), ['missing', 'unclear']);
+  assert.deepEqual(await p.locator('#first .aqw-reason').allTextContents(),
+    [' — Rarity field missing.', ' — Rarity value not recognized.']);
+  assert.equal(await p.locator('#first .aqw-going-rare:visible').count(), 0);
+  assert.equal(await p.locator('#first strong:visible').count(), 1);
+  assert.ok(await p.locator('#first em').isHidden());
+  assert.ok(await p.locator('#first img[src$="raresmall.png"]').isHidden());
+  assert.equal(await p.locator('#first img:visible').count(), 2);
+  await rare.click();
+  assert.equal(await unknown.getAttribute('aria-pressed'), 'false');
+  assert.equal(await rare.getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(await visible(), ['rare', 'rare#duplicate']);
+  assert.equal(await p.locator('#first .aqw-going-rare:visible').count(), 2);
+  assert.equal(await p.locator('#first .aqw-reason').count(), 0);
+  await p.locator('#first a[href="/rare"]').press('Escape');
+  assert.deepEqual(await visible(), original);
+  assert.ok(await p.locator('#first em').isVisible());
+  assert.ok(await p.locator('#first img[src$="raresmall.png"]').isVisible());
+  assert.ok(await rare.evaluate(el => el === document.activeElement));
+  assert.deepEqual(await calls(p), ['/missing', '/rare', '/unclear', '/ordinary']);
+  await reloadTracker(p);
+  await unknown.press('Enter');
+  assert.match(await p.locator('#first .aqw-reason').first().innerText(), /Rarity field missing/);
+  await switchDate(p, true);
+  assert.ok(await p.locator('#second a[href="/second-only"]').isVisible());
+  await p.locator('#second .aqw-unknown').click();
+  assert.deepEqual(await p.locator('#second a:visible').allTextContents(), ['missing']);
+  await switchDate(p, false);
+  assert.deepEqual(await visible(), ['missing', 'unclear']);
+  await unknown.click();
+  assert.deepEqual(await visible(), original);
+  assert.deepEqual(await calls(p), []);
+});
+
+test('inline unknown reasons distinguish failed requests, timeouts and server restrictions', async t => {
+  const p = await open(t, '/new-releases', listing(row('offline') + row('slow') + row('gone') + row('limited')),
+    { '/offline': 'fail', '/slow': 'timeout', '/gone': 404, '/limited': 429 });
+  await scan(p);
+  await p.clock.runFor(16000);
+  await p.locator('#first .aqw-unknown').click();
+  const entries = await p.locator('#first .aqw-reason').allTextContents();
+  assert.equal(entries.length, 4);
+  assert.match(entries[0], /Could not load/);
+  assert.match(entries[1], /timed out/);
+  assert.match(entries[2], /HTTP 404/);
+  assert.match(entries[3], /HTTP 429/);
+});
+
 test('nested item pages with multiple locations still cache their own result', async t => {
   const html = detail(undefined, undefined, 'weapons/swords').replace('Location:', 'Locations:');
   const p = await open(t, '/example-sword', html);
@@ -321,14 +416,14 @@ test('manual scan covers offscreen rows while automatic checks remain off', asyn
   const p = await open(t, '/new-releases', listing('<div style="height:1500px"></div>' + row('a')),
     { '/a': detail() });
   assert.deepEqual(await calls(p), []);
-  await p.locator('#first button').first().click();
+  await scan(p);
   await p.waitForFunction(() => calls.length === 1);
   assert.deepEqual(await calls(p), ['/a']);
   assert.equal(await count(p), 1);
   assert.match(await p.locator('#first [role=status]').innerText(), /1 Going Rare.*1\/1 checked/s);
   assert.ok(await p.getByRole('button', { name: 'Enable automatic checks' }).isVisible());
   assert.deepEqual(await markers(p), [complete, '']);
-  await p.locator('#first button').nth(1).click();
+  await p.getByRole('button', { name: 'Refresh' }).click();
   await p.clock.runFor(2100);
   assert.deepEqual(await calls(p), ['/a', '/a']);
   assert.equal(await count(p), 1);
@@ -364,6 +459,8 @@ test('automatic checks resume partial dates, start hidden dates and skip complet
   assert.deepEqual(await markers(p), [complete, complete, complete]);
   await reloadTracker(p);
   await p.clock.runFor(5000);
+  await p.locator('#first .aqw-unknown').click();
+  assert.match(await p.locator('#first .aqw-reason').innerText(), /Reason not recorded/);
   assert.deepEqual(await calls(p), []);
   assert.deepEqual(await markers(p), [complete, complete, complete]);
 });
@@ -430,7 +527,7 @@ test('compact toolbar wraps and reports completed checks with unknown results', 
     { '/a': detail(), '/b': 'fail' });
   const bar = p.locator('#first .aqw-tracker');
   assert.deepEqual(await markers(p), ['', '']);
-  const buttons = await bar.locator('button').evaluateAll(nodes => nodes.map(n => n.offsetTop));
+  const buttons = await bar.locator('.aqw-actions button').evaluateAll(nodes => nodes.map(n => n.offsetTop));
   assert.equal(new Set(buttons).size, 1);
   await scan(p);
   assert.equal(await bar.locator('progress').evaluate(el => el.position), 0.5);

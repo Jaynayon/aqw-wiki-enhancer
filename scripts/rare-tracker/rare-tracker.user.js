@@ -63,23 +63,29 @@
     )?.[1].toLowerCase();
   }
 
+  const unknown = reason => ({ state: 'unknown', reason });
   function inspect(doc) {
+    // Unsupported direct visits must still exit before accessing storage.
+    const incomplete = reason => doc === document ? null : unknown(reason);
     const content = doc.querySelector('#page-content');
-    if (!content || !doc.querySelector('#breadcrumbs a[href="/items"]')) return null;
+    if (!content || !doc.querySelector('#breadcrumbs a[href="/items"]')) {
+      return incomplete('Item page layout not recognized.');
+    }
     const labels = [...content.querySelectorAll('strong')];
     const fields = labels.filter(el => clean(el.textContent) === 'Rarity:');
     const start = labels.find(isLocation);
-    if (!start || fields.length !== 1 || !labels.some(el => clean(el.textContent) === 'Price:')) {
-      return null;
-    }
+    if (!fields.length) return incomplete('Rarity field missing.');
+    if (fields.length > 1) return incomplete('Multiple rarity fields found.');
+    if (!start) return incomplete('Location field missing.');
+    if (!labels.some(el => clean(el.textContent) === 'Price:')) return incomplete('Price field missing.');
     const before = [...content.querySelectorAll('img')].filter(img =>
       img.compareDocumentPosition(start) & Node.DOCUMENT_POSITION_FOLLOWING);
     const markers = before.map(icon);
-    if (markers.some(m => m === 'rarelarge' || m === 'raresmall')) return 'retired';
-    if (markers.some(m => m?.startsWith('pseudo')) ||
-        doc.querySelector('.page-tags a[href*="/tag/rare#"]') ||
-        /\b(?:no longer (?:available|obtainable)|currently unavailable)\b/i.test(content.textContent)) {
-      return 'unknown';
+    if (markers.some(m => m === 'rarelarge' || m === 'raresmall')) return { state: 'retired' };
+    if (markers.some(m => m?.startsWith('pseudo'))) return unknown('Pseudo-rare marker found.');
+    if (doc.querySelector('.page-tags a[href*="/tag/rare#"]')) return unknown('Rare page tag found without a retirement icon.');
+    if (/\b(?:no longer (?:available|obtainable)|currently unavailable)\b/i.test(content.textContent)) {
+      return unknown('Page mentions an item being unavailable.');
     }
 
     let value = '';
@@ -88,7 +94,8 @@
     }
     value = clean(value);
     if (value !== 'Rare Rarity') {
-      return /^[\w -]+ Rarity$/.test(value) ? 'other' : 'unknown';
+      if (/^[\w -]+ Rarity$/.test(value)) return { state: 'other' };
+      return unknown(value ? 'Rarity value not recognized.' : 'Rarity field is empty.');
     }
     if (doc === document) {
       const last = before.filter(img => icon(img)?.endsWith('large')).at(-1);
@@ -96,7 +103,7 @@
       if (anchor) anchor.after(badge(true));
       else (start.closest('p') || start).before(badge(true));
     }
-    return 'candidate';
+    return { state: 'candidate' };
   }
 
   function badge(large, time = Date.now()) {
@@ -131,8 +138,8 @@
     }
     return now - entry.time < ttl[entry.state];
   }
-  const detailState = listing ? null : inspect(document);
-  if (!listing && !detailState) return;
+  const detailResult = listing ? null : inspect(document);
+  if (!listing && !detailResult) return;
   const cache = new Map();
   const persisted = new Set();
 
@@ -185,8 +192,8 @@
     }
   }
   load();
-  function save(url, state, retryAt) {
-    const entry = { state, time: Date.now(), retryAt };
+  function save(url, result, retryAt) {
+    const entry = { ...result, time: Date.now(), retryAt };
     cache.set(url, entry);
     if (write(itemPrefix + url, entry)) persisted.add(url);
     trim();
@@ -217,7 +224,18 @@
       color:#252525; font-size:12px; line-height:1.5;
     }
     .aqw-summary > * {white-space:nowrap}
-    .aqw-matches {color:#850000; font-weight:bold}
+    .aqw-summary button {
+      background:none; border:0; padding:0; font:inherit; cursor:pointer;
+      text-decoration:underline dotted; text-underline-offset:3px;
+    }
+    .aqw-summary button:hover {text-decoration:underline}
+    .aqw-summary button[aria-pressed=true] {
+      background:#ffedbd; outline:1px solid currentColor; border-radius:2px; text-decoration:none;
+    }
+    .aqw-summary button:focus-visible {outline:2px solid #13599a; outline-offset:2px}
+    #page-content .aqw-filtered-out {display:none !important}
+    .aqw-reason {font:12px/1.4 Arial,sans-serif; color:#725000}
+    .aqw-summary .aqw-matches {color:#850000; font-weight:bold}
     .aqw-unknown {color:#825300}
     .aqw-checked {color:#595959; font-size:11px}
     .aqw-activity {overflow-wrap:anywhere}
@@ -253,7 +271,7 @@
   `;
   document.head.append(style);
   if (!listing) {
-    save(path, detailState);
+    save(path, detailResult);
     return;
   }
 
@@ -269,19 +287,24 @@
 
   function collect(panel) {
     const items = new Map();
-    let eligible = false;
+    const headings = new Map();
+    let section, itemsHeading;
     for (const el of panel.querySelectorAll('strong, a[href]')) {
       if (el.closest('.yui-content') !== panel.parentElement) continue;
       if (el.tagName === 'STRONG') {
-        eligible = categories.has(clean(el.textContent));
+        const title = clean(el.textContent);
+        if (title === 'Items') itemsHeading = el;
+        section = categories.has(title) ? el : null;
         continue;
       }
-      if (!eligible || el.origin !== location.origin || el.search ||
-          !/^\/[a-z0-9_-]+$/.test(el.pathname) || !clean(el.textContent) || !rowEnd(el)) continue;
+      if (!section || el.origin !== location.origin || el.search ||
+          !/^\/[a-z0-9_-]+$/.test(el.pathname) || !clean(el.textContent)) continue;
+      if (!rowEnd(el)) continue;
+      headings.set(el, section);
       if (!items.has(el.pathname)) items.set(el.pathname, []);
       items.get(el.pathname).push(el);
     }
-    return items;
+    return { items, headings, itemsHeading };
   }
 
   const panels = [];
@@ -304,7 +327,7 @@
   let stopped = read(key + ':resume', 0) > Date.now();
 
   function setup(panel, date, tab) {
-    const items = collect(panel);
+    const { items, headings, itemsHeading } = collect(panel);
     if (!items.size) return;
     const indicator = document.createElement('span');
     indicator.className = 'aqw-scan';
@@ -315,8 +338,8 @@
     bar.className = 'aqw-tracker';
     bar.innerHTML = `<div role="status" aria-atomic="true">
       <div class="aqw-summary">
-        <b>Rare Tracker</b> · <span class="aqw-matches"></span> ·
-        <span class="aqw-checked"></span> · <span class="aqw-unknown"></span>
+        <b>Rare Tracker</b> · <button type="button" class="aqw-matches" title="Filter this tab by Going Rare. Click again to clear."></button> ·
+        <span class="aqw-checked"></span> · <button type="button" class="aqw-unknown" title="Show unknown items and reasons. Click again to clear."></button>
       </div>
       <div class="aqw-activity"></div>
     </div>
@@ -327,14 +350,17 @@
       <button type="button"></button>
     </div>`;
     panel.prepend(bar);
-    const [check, refresh, toggle] = bar.querySelectorAll('button');
-    const [rareCount, checkedCount, unknownCount] = bar.querySelectorAll('span');
+    const [check, refresh, toggle] = bar.querySelectorAll('.aqw-actions button');
+    const [rareCount, unknownCount] = bar.querySelectorAll('.aqw-summary button');
+    const checkedCount = bar.querySelector('.aqw-checked');
     const activity = bar.querySelector('.aqw-activity');
     const progress = bar.querySelector('progress');
     progress.max = items.size;
     const group = { panel, date, items, rareCount, unknownCount, checkedCount, progress, activity, check, refresh, toggle,
-      indicator, manual: false, refreshUrls: new Set() };
+      indicator, manual: false, refreshUrls: new Set(), bar, headings, itemsHeading,
+      hidden: new Set(), reasons: new Map() };
     panels.push(group);
+    setupFilters(group);
     check.onclick = () => {
       group.manual = !group.manual;
       if (!group.manual) group.refreshUrls.clear();
@@ -371,6 +397,81 @@
     });
   }
 
+  function setupFilters(group) {
+    const controls = [[group.rareCount, 'candidate'], [group.unknownCount, 'unknown']];
+    function select(filter) {
+      group.filter = group.filter === filter ? null : filter;
+      for (const [button, kind] of controls) button.setAttribute('aria-pressed', String(group.filter === kind));
+      update();
+    }
+    for (const [button, kind] of controls) {
+      button.setAttribute('aria-pressed', 'false');
+      button.onclick = () => select(kind);
+    }
+    group.panel.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || !group.filter) return;
+      const [button, kind] = controls.find(([, state]) => group.filter === state);
+      select(kind);
+      button.focus();
+    });
+  }
+
+  function filterRows(group, results) {
+    const { panel, bar, headings, itemsHeading, reasons, hidden } = group;
+    for (const [link, note] of reasons) {
+      if (results?.get(link)?.state === 'unknown') continue;
+      note.remove();
+      reasons.delete(link);
+    }
+
+    // Keep the original rows and their containers, including paragraph-wrapped sections.
+    const keep = new Set([bar]);
+    const containers = new Set([panel]);
+    function keepLine(start) {
+      if (keep.has(start)) return;
+      keep.add(start);
+      for (let parent = start.parentElement; parent && !containers.has(parent); parent = parent.parentElement) {
+        containers.add(parent);
+        keep.add(parent);
+      }
+      // Wiki rows end at a break or the next section's spacer.
+      for (let el = start.nextElementSibling; el?.matches('img, em, br, .aqw-going-rare, .aqw-reason'); el = el.nextElementSibling) {
+        keep.add(el);
+        if (el.tagName === 'BR') break;
+      }
+    }
+    if (results?.size && itemsHeading) keepLine(itemsHeading);
+    for (const [link, entry] of results || []) {
+      if (entry.state === 'unknown') {
+        let note = reasons.get(link);
+        if (!note) {
+          note = document.createElement('span');
+          note.className = 'aqw-reason';
+          rowEnd(link).after(note);
+          reasons.set(link, note);
+        }
+        label(note, ' — ' + (entry.reason || 'Reason not recorded. Use Refresh to check again.'));
+      }
+      const heading = headings.get(link);
+      const spacer = heading.previousElementSibling;
+      if (spacer?.matches('p') && spacer.firstElementChild?.matches('a[name="space"]:only-child') && !clean(spacer.textContent)) {
+        keep.add(spacer);
+      }
+      keepLine(heading);
+      keepLine(link);
+    }
+
+    const excluded = new Set();
+    if (results) for (const container of containers) {
+      for (const child of container.children) {
+        if (!keep.has(child)) excluded.add(child);
+      }
+    }
+    for (const el of hidden) if (!excluded.has(el)) el.classList.remove('aqw-filtered-out');
+    for (const el of excluded) if (!hidden.has(el)) el.classList.add('aqw-filtered-out');
+    group.hidden = excluded;
+  }
+
   function stop(response) {
     stopped = true;
     const retry = response.headers.get('retry-after');
@@ -383,7 +484,7 @@
   async function lookup(url) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 10000);
-    let state, retryAt;
+    let result, retryAt, failure;
     try {
       const request = fetch(url, {
         mode: 'same-origin', redirect: 'error', credentials: 'omit',
@@ -393,6 +494,7 @@
       const response = await request;
       if ([401, 403, 429, 503].includes(response.status) || response.headers.has('retry-after')) {
         retryAt = stop(response);
+        failure = `Wiki stopped requests (HTTP ${response.status}).`;
       } else if (response.ok && response.headers.get('content-type')?.startsWith('text/html')) {
         // Template contents are inert. Never mount remote nodes or load their assets.
         const template = document.createElement('template');
@@ -401,17 +503,20 @@
         if (doc.querySelector('#challenge-form, .g-recaptcha, #cf-challenge-running') ||
             /just a moment|access denied|verify you are human/i.test(doc.querySelector('title')?.textContent)) {
           retryAt = stop(response);
+          failure = 'Wiki requested access verification.';
         } else {
-          state = inspect(doc) ?? 'unknown';
+          result = inspect(doc);
         }
-      }
-    } catch { /* A failed lookup provides no rarity evidence. */ }
+      } else failure = response.ok ? 'Response was not HTML.' : `Request failed (HTTP ${response.status}).`;
+    } catch {
+      failure = controller.signal.aborted ? 'Request timed out after 10 seconds.' : 'Could not load the item page.';
+    }
     finally {
       clearTimeout(timeout);
       for (const group of panels) group.refreshUrls.delete(url);
       // Only a parsed page earns the full rarity TTL. Failures keep a retry deadline.
-      if (state) save(url, state);
-      else save(url, 'unknown', retryAt ?? Date.now() + 5 * 60000);
+      if (result) save(url, result);
+      else save(url, unknown(failure), retryAt ?? Date.now() + 5 * 60000);
       active = null;
       update();
     }
@@ -479,6 +584,7 @@
       }
       let best = 0, selected;
       let checked = 0, unknown = 0, matches = 0;
+      const results = group.filter && new Map();
       for (const [url, links] of items) {
         const entry = group.refreshUrls.has(url) ? undefined : cache.get(url);
         // Keep failures unknown until an explicit refresh, even after cooldown.
@@ -488,6 +594,7 @@
           checked++;
           if (state === 'unknown') unknown++;
           if (state === 'candidate') matches++;
+          if (state === group.filter) for (const link of links) results.set(link, entry);
           continue;
         }
         // Visibility affects priority within a date, never eligibility across dates.
@@ -506,6 +613,7 @@
       label(group.rareCount, `${matches} Going Rare`);
       label(group.unknownCount, `${unknown} unknown`);
       label(group.checkedCount, `${checked}/${items.size} checked`);
+      if (results || group.hidden.size || group.reasons.size) filterRows(group, results);
       group.progress.value = checked;
       if (group.manual) label(check, 'Cancel scan', 'Stop the manual scan for this tab.');
       else label(check, 'Check this tab', 'Check only the remaining items in this tab.');

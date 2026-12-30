@@ -31,6 +31,12 @@ Only New Releases supports listing scans. Known catalogs such as Armors and Swor
 
 Reloading the page keeps fresh results, including unknowns. Going Rare results last one hour. Known non-matches and pages with missing or ambiguous rarity last six hours. Failed requests and timeouts stay unknown for five minutes across reloads, unless the Wiki imposes a separate cooldown. Unknowns count as checked and never receive a badge.
 
+### View checked items
+
+Click **Going Rare** or **unknown** to show only matching items and their headings below the toolbar. The change log, shops and other unrelated sections disappear while filtering. Click the other count to switch filters, or click the active count again or press Escape to restore the full date. The counts still cover the whole date. Filters update as scans finish and make no extra requests.
+
+The **unknown** filter shows a reason beside each matching item, such as a missing rarity field or a timed-out request. Older cached results may show “Reason not recorded.” Use **Refresh** to recheck the date when cooldowns allow. Going Rare is a tracker estimate. Confirm availability on the item's acquisition page.
+
 ### Scanning multiple release dates
 
 Start **Check this tab** on one date, switch dates and start another scan. Manual scans continue across date changes. An amber spinner beside a date marks the current request. A blue ring marks a queued scan. Hover over either indicator for its meaning. A green circle with a white checkmark means every item on that date has been checked, including any unknown results. Idle, incomplete dates have no indicator.
