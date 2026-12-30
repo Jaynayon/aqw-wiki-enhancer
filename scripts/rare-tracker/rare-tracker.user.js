@@ -21,7 +21,7 @@
   const isLocation = el => /^Locations?:$/.test(clean(el.textContent));
 
   // Linked ancestors after Items, excluding the current page's unlinked title.
-  function isItemRoute() {
+  function isItemRoute(doc, url) {
     const branches = {
       '/items': ['/armors', '/capes-back-items', '/classes', '/enhancements',
         '/helmets-hoods', '/misc-items', '/necklaces', '/pets'],
@@ -31,10 +31,10 @@
       '/weapons': ['/axes', '/bows', '/daggers', '/gauntlets', '/guns', '/handguns',
         '/maces', '/polearms', '/rifles', '/staffs', '/swords', '/wands', '/whips']
     };
-    if (path.startsWith('/sort-by-') || Object.hasOwn(branches, path) ||
-        Object.values(branches).some(children => children.includes(path))) return false;
+    if (url.startsWith('/sort-by-') || Object.hasOwn(branches, url) ||
+        Object.values(branches).some(children => children.includes(url))) return false;
 
-    const crumbs = document.getElementById('breadcrumbs');
+    const crumbs = doc.querySelector('#breadcrumbs');
     if (!crumbs) return false;
     const links = [...crumbs.querySelectorAll('a[href]')].map(a => a.getAttribute('href'));
     const items = links.indexOf('/items');
@@ -44,7 +44,6 @@
     const parent = trail.at(-2);
     return Object.hasOwn(branches, parent) && branches[parent].includes(trail.at(-1));
   }
-  if (!listing && !isItemRoute()) return;
 
   const key = 'aqw-rare-tracker:v1';
   const itemPrefix = key + ':item:';
@@ -64,11 +63,11 @@
   }
 
   const unknown = reason => ({ state: 'unknown', reason });
-  function inspect(doc) {
+  function inspect(doc, url) {
     // Unsupported direct visits must still exit before accessing storage.
     const incomplete = reason => doc === document ? null : unknown(reason);
     const content = doc.querySelector('#page-content');
-    if (!content || !doc.querySelector('#breadcrumbs a[href="/items"]')) {
+    if (!content || !isItemRoute(doc, url)) {
       return incomplete('Item page layout not recognized.');
     }
     const labels = [...content.querySelectorAll('strong')];
@@ -130,73 +129,90 @@
     try { localStorage.setItem(keyName, JSON.stringify(data)); return true; }
     catch { return false; }
   }
-  function fresh(entry) {
-    const now = Date.now();
-    if (!Number.isFinite(entry?.time) || entry.time > now || !Object.hasOwn(ttl, entry.state)) return false;
-    if (entry.state === 'unknown' && entry.retryAt !== undefined) {
-      return Number.isFinite(entry.retryAt) && now < entry.retryAt;
-    }
-    return now - entry.time < ttl[entry.state];
+  function expires(entry) {
+    return entry.state === 'unknown' && entry.retryAt !== undefined
+      ? entry.retryAt : entry.time + ttl[entry.state];
   }
-  const detailResult = listing ? null : inspect(document);
+  function fresh(entry, now = Date.now()) {
+    if (!Number.isFinite(entry?.time) || entry.time > now || !Object.hasOwn(ttl, entry.state)) return false;
+    const until = expires(entry);
+    return Number.isFinite(until) && now < until;
+  }
+  const detailResult = listing ? null : inspect(document, path);
   if (!listing && !detailResult) return;
   const cache = new Map();
-  const persisted = new Set();
-
-  function discard(url) {
-    try { localStorage.removeItem(itemPrefix + url); } catch { return; }
-    persisted.delete(url);
+  const storageLock = key + ':writes';
+  async function withWrites(task) {
+    return navigator.locks ? navigator.locks.request(storageLock, task) : task();
   }
 
-  // Eviction affects disk only. Keep fresh evidence for the current scan.
+  // Read only items present on this page. A full index is needed only at capacity.
+  function stored(url) {
+    const entry = read(itemPrefix + url, null);
+    return fresh(entry) ? entry : null;
+  }
+
+  let oldest = [], nextExpiry = Infinity;
   function trim() {
-    if (persisted.size <= cacheLimit) return;
-    let oldest;
-    for (const url of persisted) {
-      const entry = cache.get(url);
-      if (!fresh(entry)) discard(url);
-      else if (!oldest || entry.time < cache.get(oldest).time) oldest = url;
-    }
-    if (persisted.size > cacheLimit && oldest) discard(oldest);
+    try {
+      if (localStorage.length <= cacheLimit) return;
+      const names = Object.keys(localStorage).filter(name => name.startsWith(itemPrefix));
+      if (names.length <= cacheLimit) return;
+      const now = Date.now();
+      if (now >= nextExpiry) oldest = [];
+      let excess = names.length - cacheLimit;
+      // Reuse eviction candidates on long scans, verifying they haven't been refreshed.
+      while (excess > 0 && oldest.length) {
+        const [name, time] = oldest.pop();
+        if (read(name, null)?.time !== time) continue;
+        localStorage.removeItem(name);
+        excess--;
+      }
+      if (excess <= 0) return;
+      const entries = [];
+      nextExpiry = Infinity;
+      for (const name of names) {
+        const entry = read(name, null);
+        if (fresh(entry, now)) {
+          entries.push([name, entry.time]);
+          nextExpiry = Math.min(nextExpiry, expires(entry));
+        } else localStorage.removeItem(name);
+      }
+      entries.sort((a, b) => b[1] - a[1]);
+      for (const [name] of entries.splice(cacheLimit)) localStorage.removeItem(name);
+      oldest = entries.slice(-64);
+    } catch { /* Storage can be unavailable or revoked. */ }
   }
 
-  function load() {
+  function migrate() {
     const legacy = read(key, null);
-    let names;
-    try {
-      // A single detail page only needs the full index when eviction is possible.
-      if (!listing && !legacy && localStorage.length < cacheLimit) return;
-      names = Object.keys(localStorage);
-    } catch { return; }
-    for (const name of names) {
-      if (!name.startsWith(itemPrefix)) continue;
-      const url = name.slice(itemPrefix.length);
-      const entry = read(name, null);
-      if (!fresh(entry)) { discard(url); continue; }
-      cache.set(url, entry);
-      persisted.add(url);
-      trim();
-    }
     if (!legacy) return;
-    // Migrate the old shared object without losing it if storage fills up.
     let migrated = true;
     for (const [url, entry] of Object.entries(legacy)) {
-      if (!fresh(entry) || cache.get(url)?.time >= entry.time) continue;
+      if (!fresh(entry) || stored(url)?.time >= entry.time) continue;
       cache.set(url, entry);
-      if (write(itemPrefix + url, entry)) persisted.add(url);
-      else migrated = false;
-      trim();
+      if (!write(itemPrefix + url, entry)) migrated = false;
     }
     if (migrated) {
       try { localStorage.removeItem(key); } catch { /* retry on next load */ }
     }
+    trim();
   }
-  load();
+
   function save(url, result, retryAt) {
     const entry = { ...result, time: Date.now(), retryAt };
     cache.set(url, entry);
-    if (write(itemPrefix + url, entry)) persisted.add(url);
-    trim();
+    nextExpiry = Math.min(nextExpiry, expires(entry));
+    const name = itemPrefix + url;
+    const added = !read(name, null);
+    if (!write(name, entry) || !added) return;
+    if (listing) trim();
+    else {
+      // Render detail pages without synchronously indexing unrelated items.
+      const maintain = () => withWrites(trim).catch(() => { /* retry on a later insert */ });
+      if (window.requestIdleCallback) requestIdleCallback(maintain, { timeout: 2000 });
+      else setTimeout(maintain, 0);
+    }
   }
 
   root.dataset.rareTracker = '1';
@@ -271,9 +287,12 @@
   `;
   document.head.append(style);
   if (!listing) {
-    save(path, detailResult);
+    withWrites(() => save(path, detailResult)).catch(() => {
+      // Keep the local badge if the browser denied the storage lock.
+    });
     return;
   }
+  migrate();
 
   // A row ends at the next break or section. Only inspect this link's icon run.
   function rowEnd(link) {
@@ -315,20 +334,31 @@
       if (e.isIntersecting) visible.add(e.target);
       else visible.delete(e.target);
     }
-    update();
   });
   const autoKey = key + ':auto';
   let auto = read(autoKey, false) === true;
   let priority = null;
   let active = null;
   let nextPanel = 0;
+  const nextKey = key + ':next';
+  const resumeKey = key + ':resume';
+  const visited = new Set();
+  const tracked = new Set();
+  let waiting = false;
+  let unavailable = !navigator.locks;
   let nextStart = 0;
   let timer;
-  let stopped = read(key + ':resume', 0) > Date.now();
+  let stopped = unavailable || read(resumeKey, 0) > Date.now();
 
   function setup(panel, date, tab) {
     const { items, headings, itemsHeading } = collect(panel);
     if (!items.size) return;
+    for (const url of items.keys()) {
+      if (tracked.has(url)) continue;
+      tracked.add(url);
+      const entry = stored(url);
+      if (entry) cache.set(url, entry);
+    }
     const indicator = document.createElement('span');
     indicator.className = 'aqw-scan';
     indicator.setAttribute('role', 'img');
@@ -356,6 +386,7 @@
     const activity = bar.querySelector('.aqw-activity');
     const progress = bar.querySelector('progress');
     progress.max = items.size;
+    progress.value = 0;
     const group = { panel, date, items, rareCount, unknownCount, checkedCount, progress, activity, check, refresh, toggle,
       indicator, manual: false, refreshUrls: new Set(), bar, headings, itemsHeading,
       hidden: new Set(), reasons: new Map() };
@@ -382,17 +413,17 @@
     for (const links of items.values()) {
       for (const link of links) {
         observer.observe(link);
-        link.addEventListener('focus', () => { priority = link; update(); });
+        link.addEventListener('focus', () => { priority = link; });
         link.addEventListener('blur', () => { if (priority === link) priority = null; });
         link.addEventListener('mouseenter', () => {
           setTimeout(() => {
-            if (link.matches(':hover')) { priority = link; update(); }
+            if (link.matches(':hover')) priority = link;
           }, 250);
         });
         link.addEventListener('mouseleave', () => { if (priority === link) priority = null; });
       }
     }
-    new MutationObserver(update).observe(panel, {
+    new MutationObserver(requestUpdate).observe(panel, {
       attributes: true, attributeFilter: ['style', 'class', 'hidden']
     });
   }
@@ -417,6 +448,9 @@
   }
 
   function filterRows(group, results) {
+    if (results && group.lastResults?.size === results.size &&
+        [...results].every(([link, entry]) => group.lastResults.get(link) === entry)) return;
+    group.lastResults = results;
     const { panel, bar, headings, itemsHeading, reasons, hidden } = group;
     for (const [link, note] of reasons) {
       if (results?.get(link)?.state === 'unknown') continue;
@@ -476,12 +510,48 @@
     stopped = true;
     const retry = response.headers.get('retry-after');
     const until = /^\d+$/.test(retry) ? Date.now() + Number(retry) * 1000 : Date.parse(retry);
-    const resume = Math.max(Date.now() + 60000, until || 0);
-    write(key + ':resume', resume);
+    const resume = Math.max(Date.now() + 60000, until || 0, Number(read(resumeKey, 0)) || 0);
+    write(resumeKey, resume);
     return resume;
   }
 
-  async function lookup(url) {
+  // Hold the origin-wide lock through response handling. Never sleep under the lock.
+  async function schedule({ group, url, index }) {
+    waiting = true;
+    try {
+      await navigator.locks.request(key + ':queue', async () => {
+        if (read(resumeKey, 0) > Date.now()) stopped = true;
+        if (stopped || document.hidden || !(group.manual || (auto && !visited.has(url)))) return;
+        const previous = stored(url);
+        const cached = cache.get(url);
+        if (previous && (!group.refreshUrls.has(url) || previous.time !== cached?.time)) {
+          cache.set(url, previous);
+          for (const panel of panels) panel.refreshUrls.delete(url);
+          return;
+        }
+        if (!group.refreshUrls.has(url) && (fresh(cached) || cached?.retryAt)) return;
+        nextStart = Math.max(nextStart, Number(read(nextKey, 0)) || 0);
+        if (Date.now() < nextStart) return;
+        nextStart = Date.now() + 2000;
+        if (!write(nextKey, nextStart)) {
+          unavailable = stopped = true;
+          return;
+        }
+        nextPanel = (index + 1) % panels.length;
+        active = { owner: group, name: clean(group.items.get(url)[0].textContent), manual: group.manual };
+        showActivity(group);
+        await lookup(url, previous);
+      });
+    } catch {
+      unavailable = stopped = true;
+    } finally {
+      active = null;
+      waiting = false;
+      update();
+    }
+  }
+
+  async function lookup(url, previous) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 10000);
     let result, retryAt, failure;
@@ -490,7 +560,9 @@
         mode: 'same-origin', redirect: 'error', credentials: 'omit',
         cache: 'no-store', signal: controller.signal
       });
+      // Measure from the actual fetch, after the shared reservation and UI work.
       nextStart = Date.now() + 2000;
+      write(nextKey, nextStart);
       const response = await request;
       if ([401, 403, 429, 503].includes(response.status) || response.headers.has('retry-after')) {
         retryAt = stop(response);
@@ -505,7 +577,7 @@
           retryAt = stop(response);
           failure = 'Wiki requested access verification.';
         } else {
-          result = inspect(doc);
+          result = inspect(doc, url);
         }
       } else failure = response.ok ? 'Response was not HTML.' : `Request failed (HTTP ${response.status}).`;
     } catch {
@@ -513,16 +585,20 @@
     }
     finally {
       clearTimeout(timeout);
+      await withWrites(() => {
+        // A detail visit during the request has newer evidence, even for a forced refresh.
+        const current = stored(url);
+        if (current && (current.time !== previous?.time || current.state !== previous?.state)) {
+          cache.set(url, current);
+        } else if (result) save(url, result);
+        else save(url, unknown(failure), retryAt ?? Date.now() + 5 * 60000);
+      });
       for (const group of panels) group.refreshUrls.delete(url);
-      // Only a parsed page earns the full rarity TTL. Failures keep a retry deadline.
-      if (result) save(url, result);
-      else save(url, unknown(failure), retryAt ?? Date.now() + 5 * 60000);
-      active = null;
-      update();
     }
   }
 
   function render(link, entry) {
+    if (entry && badges.get(link)?.checkedAt === entry.time) return;
     const anchor = entry && rowEnd(link);
     if (anchor && badges.get(link)?.checkedAt !== entry.time) {
       badges.get(link)?.remove();
@@ -542,6 +618,7 @@
   }
 
   function activityText(group) {
+    if (unavailable) return 'Scanning requires browser locks and local storage.';
     if (stopped) return 'Requests stopped by the Wiki. Wait before reloading.';
     if (active?.owner === group) {
       const { owner, name, manual } = active;
@@ -561,18 +638,26 @@
     label(activity, activityText(group));
     const state = stopped ? '' : active?.owner === group ? 'Scanning' :
       group.pending ? (document.hidden ? 'Paused' : 'Queued') : group.complete ? 'Complete' : '';
-    group.progress.hidden = state !== 'Scanning' && state !== 'Queued';
     if (indicator.dataset.state === state) return;
+    group.progress.hidden = state !== 'Scanning' && state !== 'Queued';
     indicator.hidden = !state;
     indicator.dataset.state = state;
     indicator.title = state ? 'Rare Tracker · ' + state : '';
     indicator.setAttribute('aria-label', indicator.title);
   }
 
+  let updateTimer;
+  function requestUpdate() {
+    if (updateTimer === undefined) updateTimer = setTimeout(update, 0);
+  }
+
   // Rotate dates after each request. Priority only changes the order within a date.
   function update() {
+    clearTimeout(updateTimer);
+    updateTimer = undefined;
     clearTimeout(timer);
-    let job;
+    let job, wakeAt = Infinity;
+    const now = Date.now();
     for (let offset = 0; offset < panels.length; offset++) {
       const index = (nextPanel + offset) % panels.length;
       const group = panels[index];
@@ -588,9 +673,11 @@
       for (const [url, links] of items) {
         const entry = group.refreshUrls.has(url) ? undefined : cache.get(url);
         // Keep failures unknown until an explicit refresh, even after cooldown.
-        const state = fresh(entry) || entry?.retryAt ? entry.state : null;
+        const state = fresh(entry, now) || entry?.retryAt ? entry.state : null;
         if (shown) for (const link of links) render(link, state === 'candidate' && entry);
         if (state) {
+          if (!entry.retryAt) wakeAt = Math.min(wakeAt, expires(entry));
+          visited.add(url);
           checked++;
           if (state === 'unknown') unknown++;
           if (state === 'candidate') matches++;
@@ -598,7 +685,7 @@
           continue;
         }
         // Visibility affects priority within a date, never eligibility across dates.
-        if (stopped || !(auto || group.manual)) continue;
+        if (stopped || !(group.manual || (auto && !visited.has(url)))) continue;
         const score = links.includes(priority) ? 3 :
           auto && links.some(l => visible.has(l)) ? 2 : 1;
         if (score > best) {
@@ -614,24 +701,24 @@
       label(group.unknownCount, `${unknown} unknown`);
       label(group.checkedCount, `${checked}/${items.size} checked`);
       if (results || group.hidden.size || group.reasons.size) filterRows(group, results);
-      group.progress.value = checked;
+      if (group.progress.value !== checked) group.progress.value = checked;
       if (group.manual) label(check, 'Cancel scan', 'Stop the manual scan for this tab.');
       else label(check, 'Check this tab', 'Check only the remaining items in this tab.');
-      check.disabled = stopped || group.complete;
-      refresh.disabled = stopped || !checked || group.manual;
+      const disableCheck = stopped || group.complete;
+      const disableRefresh = stopped || !checked || group.manual;
+      if (check.disabled !== disableCheck) check.disabled = disableCheck;
+      if (refresh.disabled !== disableRefresh) refresh.disabled = disableRefresh;
       if (auto) label(toggle, 'Disable automatic checks', 'Stop automatic checks across all tabs.');
       else label(toggle, 'Enable automatic checks', 'Automatically check remaining items across all tabs.');
     }
-    if (!active && !document.hidden && !stopped && job) {
+    if (!waiting && !document.hidden && !stopped && job) {
       if (Date.now() < nextStart) {
-        timer = setTimeout(update, nextStart - Date.now());
+        wakeAt = Math.min(wakeAt, nextStart);
       } else {
-        const { group, url } = job;
-        nextPanel = (job.index + 1) % panels.length;
-        active = { owner: group, name: clean(group.items.get(url)[0].textContent), manual: group.manual };
-        lookup(url);
+        schedule(job);
       }
     }
+    if (!document.hidden && Number.isFinite(wakeAt)) timer = setTimeout(update, Math.max(0, wakeAt - Date.now()));
     for (const group of panels) showActivity(group);
   }
 
@@ -644,23 +731,25 @@
     });
   }
   window.addEventListener('storage', event => {
-    if (event.key === autoKey || event.key === null) auto = read(autoKey, false) === true;
     if (event.key === null) {
-      persisted.clear();
+      auto = false;
       cache.clear();
+      oldest = [];
+    } else if (event.key === autoKey) {
+      auto = read(autoKey, false) === true;
+    } else if (event.key === resumeKey) {
+      if (read(resumeKey, 0) > Date.now()) stopped = true;
     } else if (event.key.startsWith(itemPrefix)) {
       const url = event.key.slice(itemPrefix.length);
-      const entry = read(event.key, null);
-      if (!fresh(entry)) persisted.delete(url);
-      else {
-        cache.set(url, entry);
-        persisted.add(url);
-      }
-    }
-    if (event.key === key + ':resume') stopped = true;
-    update();
+      if (oldest.length) oldest = [];
+      if (!tracked.has(url)) return;
+      const entry = stored(url);
+      if (!entry) return;
+      cache.set(url, entry);
+      for (const group of panels) group.refreshUrls.delete(url);
+    } else return;
+    requestUpdate();
   });
   document.addEventListener('visibilitychange', update);
-  setInterval(() => { if (!document.hidden) update(); }, 30000);
   update();
 })();

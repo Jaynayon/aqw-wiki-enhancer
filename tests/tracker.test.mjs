@@ -28,17 +28,24 @@ before(async () => {
 });
 after(() => browser?.close());
 
-async function open(t, path, html, replies = {}, automatic = false) {
-  const page = await browser.newPage();
+async function open(t, path, html, replies = {}, automatic = false, context) {
+  const page = await (context || browser).newPage();
   t.after(() => page.close());
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   t.after(() => assert.deepEqual(errors, []));
+  // Fake time doesn't advance browser lock callbacks. Use uncontended locks for
+  // single-page fixtures and real Web Locks and wall time in shared contexts.
+  if (!context) await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'locks', { value: {
+      request: async (name, callback) => callback()
+    } });
+  });
   await page.route('**/*', route => route.request().isNavigationRequest()
     ? route.fulfill({ contentType: 'text/html', body: html })
     : route.abort());
   await page.goto(origin + path);
-  await page.clock.install();
+  if (!context) await page.clock.install();
   await mockLookups(page, replies);
   if (automatic) await page.evaluate(() => localStorage.setItem('aqw-rare-tracker:v1:auto', 'true'));
   await page.evaluate(() => {
@@ -81,6 +88,165 @@ async function reloadTracker(page, replies = {}) {
 }
 const calls = page => page.evaluate(() => calls.map(([url]) => url));
 const count = page => page.locator('.aqw-going-rare').count();
+
+async function sharedPages(t) {
+  const context = await browser.newContext();
+  t.after(() => context.close());
+  return (path, html, replies) => open(t, path, html, replies, false, context);
+}
+
+async function holdRequest(p) {
+  await p.evaluate(() => {
+    const original = window.fetch;
+    window.fetch = async (...args) => {
+      const response = await original(...args);
+      await new Promise(resolve => { window.release = resolve; });
+      return response;
+    };
+  });
+  await scan(p);
+  await p.waitForFunction(() => !!window.release);
+}
+
+test('real browser tabs share an in-flight request and pace different items together', async t => {
+  const tab = await sharedPages(t);
+  const a = await tab('/new-releases', listing(row('shared'), ''), { '/shared': detail() });
+  const b = await tab('/new-releases', listing(row('shared') + row('next'), ''), { '/next': detail() });
+  await holdRequest(a);
+  await scan(b);
+  await b.waitForFunction(async () => (await navigator.locks.query()).pending.some(l => l.name.endsWith(':queue')));
+  assert.deepEqual(await calls(b), []);
+  await a.evaluate(() => release());
+  await b.waitForFunction(() => document.querySelector('.aqw-checked').textContent.includes('2/2'));
+  assert.deepEqual(await calls(a), ['/shared']);
+  assert.deepEqual(await calls(b), ['/next']);
+  assert.ok(await b.evaluate(() => calls[0][1]) - await a.evaluate(() => calls[0][1]) >= 2000);
+  assert.equal(await count(b), 2);
+});
+
+test('late listing response cannot overwrite newer retirement evidence from a detail visit', async t => {
+  const tab = await sharedPages(t);
+  const a = await tab('/new-releases', listing(row('armor'), ''), { '/armor': detail() });
+  await holdRequest(a);
+  const b = await tab('/armor', detail('Rare Rarity', 'rarelarge'));
+  await b.waitForFunction(() => localStorage.getItem('aqw-rare-tracker:v1:item:/armor'));
+  await a.evaluate(() => release());
+  await a.evaluate(() => navigator.locks.request('aqw-rare-tracker:v1:queue', () => {}));
+  assert.equal(await a.evaluate(() => JSON.parse(localStorage.getItem('aqw-rare-tracker:v1:item:/armor')).state), 'retired');
+  assert.equal(await count(a), 0);
+});
+
+test('cancelling a manual scan while waiting on another browser tab prevents its request', async t => {
+  const tab = await sharedPages(t);
+  const a = await tab('/new-releases', listing(row('first-item'), ''), { '/first-item': detail() });
+  const b = await tab('/new-releases', listing(row('next'), ''));
+  await holdRequest(a);
+  await scan(b);
+  await b.getByRole('button', { name: 'Cancel scan' }).click();
+  await a.evaluate(() => release());
+  await b.evaluate(() => navigator.locks.request('aqw-rare-tracker:v1:queue', () => {}));
+  assert.deepEqual(await calls(b), []);
+  assert.deepEqual(await markers(b), ['']);
+});
+
+test('blocked shared pacing storage stops scans before fetch', async t => {
+  const p = await open(t, '/new-releases', listing(row('a'), ''));
+  await p.evaluate(() => {
+    Storage.prototype.setItem = () => { throw new DOMException('Storage blocked', 'SecurityError'); };
+  });
+  await scan(p);
+  await p.clock.runFor(5000);
+  assert.deepEqual(await calls(p), []);
+  assert.match(await p.locator('.aqw-activity').innerText(), /local storage/);
+  assert.ok(await p.getByRole('button', { name: 'Check this tab' }).isDisabled());
+});
+
+test('a late short Retry-After preserves a longer shared cooldown and stops queued tabs', async t => {
+  const tab = await sharedPages(t);
+  const a = await tab('/new-releases', listing(row('limited'), ''),
+    { '/limited': { status: 429, headers: { 'Retry-After': '60' } } });
+  const b = await tab('/new-releases', listing(row('other'), ''));
+  await holdRequest(a);
+  await scan(b);
+  const deadline = await b.evaluate(() => {
+    const until = Date.now() + 900000;
+    localStorage.setItem('aqw-rare-tracker:v1:resume', String(until));
+    return until;
+  });
+  await a.evaluate(() => release());
+  await a.waitForFunction(() => localStorage.getItem('aqw-rare-tracker:v1:item:/limited'));
+  assert.equal(await a.evaluate(() => Number(localStorage.getItem('aqw-rare-tracker:v1:resume'))), deadline);
+  assert.equal(await a.evaluate(() => JSON.parse(localStorage.getItem('aqw-rare-tracker:v1:item:/limited')).retryAt), deadline);
+  await b.waitForFunction(() => document.querySelector('.aqw-activity').textContent.includes('stopped'));
+  assert.deepEqual(await calls(b), []);
+});
+
+test('fetched pages use the same breadcrumb and catalog checks as direct visits', async t => {
+  const p = await open(t, '/new-releases', listing(row('a') + row('swords') + row('good'), ''), {
+    '/a': detail(undefined, undefined, 'unsupported'), '/swords': detail(),
+    '/good': detail(undefined, undefined, 'weapons/swords')
+  });
+  await scan(p);
+  await p.clock.runFor(4500);
+  assert.equal(await count(p), 1);
+  assert.match(await p.locator('.aqw-summary').innerText(), /1 Going Rare · 3\/3 checked · 2 unknown/);
+});
+
+test('automatic scans stop after one pass, expire stale badges and still allow manual checks', async t => {
+  const p = await open(t, '/new-releases', listing(row('a'), ''), { '/a': detail() }, true);
+  await p.clock.runFor(2000);
+  assert.equal(await count(p), 1);
+  await p.clock.fastForward(3700000);
+  assert.equal(await count(p), 0);
+  assert.deepEqual(await calls(p), ['/a']);
+  await scan(p);
+  assert.deepEqual(await calls(p), ['/a', '/a']);
+  await p.clock.fastForward(3700000);
+  await reloadTracker(p, { '/a': detail() });
+  assert.deepEqual(await calls(p), ['/a']);
+});
+
+test('full caches do not force unrelated item reads on listing or detail startup', async t => {
+  const tab = await sharedPages(t);
+  const seed = await tab('/armors', '<div></div>');
+  await seed.evaluate(() => {
+    const entry = JSON.stringify({ state: 'other', time: Date.now() });
+    for (let i = 0; i < 10000; i++) localStorage.setItem('aqw-rare-tracker:v1:item:/item-' + i, entry);
+  });
+  const p = await tab('/new-releases', listing(row('item-42'), ''));
+  assert.deepEqual(await markers(p), [complete]);
+  const d = await tab('/item-42', detail());
+  await p.waitForSelector('.aqw-going-rare');
+  for (const page of [p, d]) {
+    assert.ok(await page.evaluate(() => storageCalls.filter(method => method === 'getItem').length < 20));
+  }
+});
+
+test('unrelated storage events skip layout and relevant events batch into one update', async t => {
+  const p = await open(t, '/new-releases', listing(row('a') + row('b'), ''));
+  await p.clock.runFor(100);
+  await p.evaluate(() => {
+    window.layouts = 0;
+    const getRects = first.getClientRects.bind(first);
+    first.getClientRects = () => { layouts++; return getRects(); };
+    for (let i = 0; i < 100; i++) {
+      dispatchEvent(new StorageEvent('storage', { key: 'unrelated' }));
+      dispatchEvent(new StorageEvent('storage', { key: 'aqw-rare-tracker:v1:item:/unlisted' }));
+    }
+  });
+  await p.clock.runFor(61000);
+  assert.equal(await p.evaluate(() => layouts), 0);
+  await p.evaluate(() => {
+    for (const url of ['/a', '/b']) {
+      const key = 'aqw-rare-tracker:v1:item:' + url;
+      localStorage.setItem(key, JSON.stringify({ state: 'other', time: Date.now() }));
+      dispatchEvent(new StorageEvent('storage', { key }));
+    }
+  });
+  await p.clock.runFor(100);
+  assert.equal(await p.evaluate(() => layouts), 1);
+  assert.deepEqual(await markers(p), [complete]);
+});
 
 test('catalogs exit before storage, styles or scans even with automatic checks enabled', async t => {
   for (const path of ['/armors', '/sort-by-rare-armors', '/swords/', '/other-catalog']) {
