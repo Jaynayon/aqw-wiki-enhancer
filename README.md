@@ -15,17 +15,27 @@ The amber **Going Rare** hourglass helps players spot items worth checking befor
 
 The script checks for the exact value `Rare Rarity` and no known retirement marker. It cannot confirm live availability or predict an end date.
 
+Only New Releases supports listing scans. Known catalogs such as Armors and Swords exit before the tracker reads item content, accesses storage, adds styles or schedules requests, even when automatic checks are enabled. On individual pages, the tracker uses [Wiki breadcrumbs](docs/rare-tracker.md#breadcrumb-checks) to recognize item categories and checks the item fields regardless of how far down they appear.
+
 ## Try the local build
 
 1. In Tampermonkey, create a new script. Replace the editor contents with the entire [Rare Tracker userscript](scripts/rare-tracker/rare-tracker.user.js), including its metadata header, and save.
 2. Reload [New Releases](https://aqwwiki.wikidot.com/new-releases) and choose a date with item listings. A tracker bar appears in supported date panels. Look beside the existing icons on item links or open an [item page](https://aqwwiki.wikidot.com/permafrost-clawsuit). Hover or focus the hourglass for details.
 3. Check the item's acquisition source before farming. A blank row may still be unchecked. The script leaves the Wiki's own icons intact.
 
-**Automatic checks are OFF by default.** The tracker can still display cached results and inspect an item page you open without making background requests. The status bar shows ON or OFF separately from the current activity, including the date and item being checked.
+**Automatic checks are OFF by default.** The tracker can still display cached results and inspect an item page you open without making background requests. The toolbar shows Going Rare and unknown counts alongside the checked total. The automatic checks button shows the available action. During scans, a thin progress bar and a status line show progress and current activity.
 
-- **Check this tab** runs a one-time manual scan including offscreen items. **Refresh** rechecks the whole date, subject to the failure cooldown. Neither action enables automatic checks.
+- **Check this tab** scans unchecked items, including offscreen rows. **Refresh** rechecks the whole date, skipping requests still on cooldown. Neither action enables automatic checks.
 - **Enable automatic checks** scans visible rows, prioritizing hover and keyboard focus. Automatic checks stop at 20 requests per date per page load. Your selection persists across visits.
 - **Disable automatic checks** stops automatic scheduling. **Cancel scan** stops manual scheduling for that date. A request already sent can finish, and the tracker identifies it until it ends.
+
+Reloading the page keeps fresh results, including unknowns. Going Rare results last one hour. Known non-matches and pages with missing or ambiguous rarity last six hours. Failed requests and timeouts stay unknown for five minutes across reloads, unless the Wiki imposes a separate cooldown. Unknowns count as checked and never receive a badge.
+
+### Scanning multiple release dates
+
+Start **Check this tab** on one date, switch dates and start another scan. Manual scans continue across date changes. An amber spinner beside a date marks the current request. A blue ring marks a queued scan. Hover over either indicator for its meaning. A green circle with a white checkmark means every item on that date has been checked, including any unknown results. Idle, incomplete dates have no indicator.
+
+Each date shows its own activity. The scans take turns, sharing one request at a time with at least two seconds between starts. A result can satisfy multiple dates listing the same item. Switching to another browser tab pauses new requests until you return.
 
 The script uses only the HTTPS Wiki host and has no runtime dependencies. Results and the automatic check preference use the Wiki origin's local storage. This development build has not been published.
 

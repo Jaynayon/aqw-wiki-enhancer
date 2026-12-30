@@ -6,18 +6,19 @@ import { chromium } from 'playwright-core';
 const script = readFileSync('scripts/rare-tracker/rare-tracker.user.js', 'utf8');
 const origin = 'https://aqwwiki.wikidot.com';
 const marker = name => `<img src="https://aqwwiki.wdfiles.com/local--files/image-tags/${name}.png">`;
-const detail = (value = 'Rare Rarity', icon = 'aclarge') => `
-  <div id="breadcrumbs"><a href="/items">Items</a></div>
+const detail = (value = 'Rare Rarity', icon = 'aclarge', trail = 'armors') => `
+  <div id="breadcrumbs"><a href="/main">Wiki</a> » <a href="/items">Items</a> »
+    ${trail.split('/').map(slug => `<a href="/${slug}">${slug}</a> » `).join('')}Example</div>
   <div id="page-content">${marker(icon)}
   <p><strong>Location:</strong> Town<br><strong>Price:</strong> Quest<br>
   <strong>Rarity:</strong> ${value}<br><strong>Description:</strong> Example</p>
   <a href="/other">Related</a>${marker('raresmall')}</div>`;
 const row = url => `<a href="/${url}">${url}</a>${marker('acsmall')}<br>`;
-const listing = rows => `<div id="page-content"><div class="yui-navset">
-  <ul class="yui-nav"><li>12/23/26</li><li>12/24/26</li></ul>
+const listing = (rows, more = row('blade')) => `<div id="page-content"><div class="yui-navset">
+  <ul class="yui-nav"><li><a><em>12/23/26</em></a></li><li><a><em>12/24/26</em></a></li></ul>
   <div class="yui-content"><div id="first"><strong>Armors</strong><br>
   ${rows}<strong>NPCs</strong>${row('npc')}</div>
-  <div id="second" style="display:none"><strong>Swords</strong>${row('blade')}</div>
+  <div id="second" style="display:none"><strong>Swords</strong>${more}</div>
   </div></div></div>`;
 let browser;
 before(async () => {
@@ -36,6 +37,23 @@ async function open(t, path, html, replies = {}, automatic = false) {
     : route.abort());
   await page.goto(origin + path);
   await page.clock.install();
+  await mockLookups(page, replies);
+  if (automatic) await page.evaluate(() => localStorage.setItem('aqw-rare-tracker:v1:auto', 'true'));
+  await page.evaluate(() => {
+    window.storageCalls = [];
+    for (const method of ['getItem', 'setItem']) {
+      const original = Storage.prototype[method];
+      Storage.prototype[method] = function (...args) {
+        storageCalls.push(method);
+        return original.apply(this, args);
+      };
+    }
+  });
+  await page.addScriptTag({ content: script });
+  return page;
+}
+
+async function mockLookups(page, replies) {
   await page.evaluate(replies => {
     window.calls = [];
     window.fetch = async (url, opts) => {
@@ -45,19 +63,92 @@ async function open(t, path, html, replies = {}, automatic = false) {
         opts.signal.addEventListener('abort', () => reject(new Error('timeout'))));
       if (reply === 'fail') throw new Error('offline');
       const response = new Response(null, {
-        status: typeof reply === 'number' ? reply : 200,
-        headers: { 'Content-Type': 'text/html' }
+        status: typeof reply === 'number' ? reply : reply?.status ?? 200,
+        headers: { 'Content-Type': 'text/html', ...reply?.headers }
       });
       response.text = async () => reply;
       return response;
     };
   }, replies);
-  if (automatic) await page.evaluate(() => localStorage.setItem('aqw-rare-tracker:v1:auto', 'true'));
+}
+
+async function reloadTracker(page, replies = {}) {
+  await page.reload();
+  await mockLookups(page, replies);
   await page.addScriptTag({ content: script });
-  return page;
 }
 const calls = page => page.evaluate(() => calls.map(([url]) => url));
 const count = page => page.locator('.aqw-going-rare').count();
+
+test('catalogs exit before storage, styles or scans even with automatic checks enabled', async t => {
+  for (const path of ['/armors', '/sort-by-rare-armors', '/swords/', '/other-catalog']) {
+    const parent = path === '/swords/' ? '<a href="/weapons">Weapons</a>' : '';
+    const html = `<div id="breadcrumbs"><a href="/items">Items</a>${parent}</div>
+      <div id="page-content"><strong>Armors</strong>${row('blade').repeat(1000)}
+      <strong>Location:</strong>Town</div>`;
+    const p = await open(t, path, html, {}, true);
+    assert.deepEqual(await p.evaluate(() => storageCalls), []);
+    assert.equal(await p.locator('style, [data-rare-tracker], .aqw-tracker, .aqw-going-rare').count(), 0);
+    assert.deepEqual(await calls(p), []);
+    await p.close();
+  }
+});
+
+test('catalog routes override item-like breadcrumbs and content', async t => {
+  for (const path of ['/grounds', '/battle-pets', '/floor-items', '/sort-by-rare-swords']) {
+    const p = await open(t, path, detail(), {}, true);
+    assert.deepEqual(await p.evaluate(() => storageCalls), []);
+    assert.equal(await count(p), 0);
+    await p.close();
+  }
+});
+
+test('verified item trails work even when the fields appear late', async t => {
+  const trails = [
+    'armors', 'capes-back-items', 'helmets-hoods', 'misc-items', 'pets', 'pets/battle-pets',
+    'housing/houses', 'housing/floor-items', 'housing/wall-items', 'misc-items/grounds',
+    'misc-items/use-items', 'weapons/axes', 'weapons/daggers', 'weapons/gauntlets',
+    'weapons/maces', 'weapons/polearms', 'weapons/staffs', 'weapons/swords',
+    'classes', 'enhancements', 'necklaces', 'weapons/bows', 'weapons/guns',
+    'weapons/handguns', 'weapons/rifles', 'weapons/wands', 'weapons/whips'
+  ];
+  const p = await open(t, '/example', '<div></div>');
+  for (const trail of trails) {
+    await p.setContent(detail(undefined, undefined, trail).replace('<p>', '<span></span>'.repeat(150) + '<p>'));
+    await p.addScriptTag({ content: script });
+    assert.equal(await count(p), 1, trail);
+  }
+  assert.deepEqual(await calls(p), []);
+});
+
+test('unsupported breadcrumbs and incomplete item templates exit before storage', async t => {
+  for (const html of [detail(undefined, undefined, 'weapons'), detail(undefined, undefined, 'pets/axes'),
+    detail().replace('Rarity:', 'Notes:'), detail().replace('Price:', 'Cost:')]) {
+    const p = await open(t, '/example', html);
+    assert.deepEqual(await p.evaluate(() => storageCalls), []);
+    assert.equal(await count(p), 0);
+    await p.close();
+  }
+});
+
+test('New Releases counts missing rarity as unknown and still checks late fields', async t => {
+  const p = await open(t, '/new-releases/', listing(row('a') + row('b')), {
+    '/a': detail().replace('Rarity:', 'Notes:'),
+    '/b': detail().replace('<p>', '<span></span>'.repeat(150) + '<p>')
+  });
+  await scan(p);
+  await p.clock.runFor(2200);
+  assert.equal(await count(p), 1);
+  assert.match(await p.locator('#first .aqw-summary').innerText(), /1 Going Rare · 2\/2 checked · 1 unknown/);
+});
+
+test('nested item pages with multiple locations still cache their own result', async t => {
+  const html = detail(undefined, undefined, 'weapons/swords').replace('Location:', 'Locations:');
+  const p = await open(t, '/example-sword', html);
+  assert.equal(await count(p), 1);
+  assert.equal(await p.evaluate(() => JSON.parse(localStorage.getItem('aqw-rare-tracker:v1'))['/example-sword'].state), 'candidate');
+  assert.deepEqual(await calls(p), []);
+});
 
 test('detail badge follows AC, tolerates related icons, and needs no lookup', async t => {
   const p = await open(t, '/armor', detail(' Rare&nbsp; Rarity '));
@@ -96,7 +187,65 @@ test('visible rows deduplicate, preserve official icons, pace requests and reuse
   assert.equal(await count(p), 0);
 });
 
-test('switching dates discards pending work and reports timeouts', async t => {
+test('missing and ambiguous rarity stay checked and unknown across reloads for six hours', async t => {
+  const p = await open(t, '/new-releases', listing(row('missing') + row('ambiguous') + row('known')), {
+    '/missing': detail().replace('Rarity:', 'Notes:'),
+    '/ambiguous': detail('Unclear'),
+    '/known': detail()
+  });
+  await scan(p);
+  await p.clock.runFor(4500);
+  const summary = () => p.locator('#first .aqw-summary').innerText();
+  const before = await summary();
+  assert.match(before, /1 Going Rare · 3\/3 checked · 2 unknown/);
+  await p.evaluate(() => localStorage.setItem('aqw-rare-tracker:v1:auto', 'true'));
+  await reloadTracker(p);
+  await p.clock.runFor(2500);
+  assert.equal(await summary(), before);
+  assert.deepEqual(await markers(p), [complete, '']);
+  assert.equal(await count(p), 1);
+  assert.deepEqual(await calls(p), []);
+  await p.locator('#first button', { hasText: 'Disable automatic checks' }).click();
+  await p.clock.fastForward(359 * 60000);
+  await reloadTracker(p);
+  assert.match(await summary(), /0 Going Rare · 2\/3 checked · 2 unknown/);
+  await p.clock.fastForward(60000);
+  await reloadTracker(p);
+  assert.match(await summary(), /0\/3 checked · 0 unknown/);
+});
+
+test('network errors and timeouts survive reload for five minutes', async t => {
+  const p = await open(t, '/new-releases', listing(row('offline') + row('slow')),
+    { '/offline': 'fail', '/slow': 'timeout' });
+  await scan(p);
+  await p.clock.runFor(13000);
+  await p.clock.fastForward(4 * 60000);
+  await reloadTracker(p);
+  assert.match(await p.locator('#first .aqw-summary').innerText(), /2\/2 checked · 2 unknown/);
+  await p.getByRole('button', { name: 'Refresh' }).click();
+  assert.deepEqual(await calls(p), []);
+  await p.clock.fastForward(60000);
+  await reloadTracker(p, { '/offline': detail(), '/slow': detail() });
+  await scan(p);
+  await p.clock.runFor(2200);
+  assert.deepEqual(await calls(p), ['/offline', '/slow']);
+  assert.equal(await count(p), 2);
+});
+
+test('a throttled unknown expires with the server cooldown across reloads', async t => {
+  const p = await open(t, '/new-releases', listing(row('limited')),
+    { '/limited': { status: 429, headers: { 'Retry-After': '600' } } });
+  await scan(p);
+  await p.clock.fastForward(9 * 60000);
+  await reloadTracker(p);
+  assert.match(await p.locator('#first [role=status]').innerText(), /1\/1 checked · 1 unknown.*Requests stopped/s);
+  await p.clock.fastForward(61000);
+  await reloadTracker(p);
+  assert.match(await p.locator('#first .aqw-summary').innerText(), /0\/1 checked · 0 unknown/);
+  assert.ok(await p.getByRole('button', { name: 'Check this tab' }).isEnabled());
+});
+
+test('switching dates discards pending automatic work and reports timeouts', async t => {
   const p = await open(t, '/new-releases', listing(row('a') + row('b')),
     { '/a': detail(), '/blade': 'timeout' }, true);
   await p.waitForSelector('.aqw-going-rare');
@@ -114,7 +263,7 @@ test('offline response stays unknown, throttling stops the remaining queue', asy
   await p.clock.runFor(6000);
   assert.deepEqual(await calls(p), ['/a', '/b']);
   assert.equal(await count(p), 0);
-  assert.match(await p.locator('#first [role=status]').innerText(), /2 unknown\s+Requests stopped/);
+  assert.match(await p.locator('#first [role=status]').innerText(), /2\/3 checked · 2 unknown.*Requests stopped/s);
 });
 
 test('manual scan covers offscreen rows while automatic checks remain off', async t => {
@@ -125,7 +274,9 @@ test('manual scan covers offscreen rows while automatic checks remain off', asyn
   await p.waitForFunction(() => calls.length === 1);
   assert.deepEqual(await calls(p), ['/a']);
   assert.equal(await count(p), 1);
-  assert.match(await p.locator('#first [role=status]').innerText(), /Automatic checks OFF.*Complete/s);
+  assert.match(await p.locator('#first [role=status]').innerText(), /1 Going Rare.*1\/1 checked/s);
+  assert.ok(await p.getByRole('button', { name: 'Enable automatic checks' }).isVisible());
+  assert.deepEqual(await markers(p), [complete, '']);
   await p.locator('#first button').nth(1).click();
   await p.clock.runFor(2100);
   assert.deepEqual(await calls(p), ['/a', '/a']);
@@ -150,16 +301,17 @@ test('default OFF blocks visibility, hover and focus until explicit opt-in', asy
   await link.focus();
   await p.clock.runFor(31000);
   assert.deepEqual(await calls(p), []);
-  assert.match(await status.innerText(), /Automatic checks OFF.*Idle/s);
+  assert.equal(await p.locator('#first .aqw-activity').innerText(), '');
   await p.getByRole('button', {name: 'Enable automatic checks'}).click();
   await p.waitForFunction(() => calls.length === 1);
-  assert.match(await status.innerText(), /Automatic checks ON.*Automatic check .*Checking a/s);
+  assert.match(await status.innerText(), /Automatic check .*Checking a/);
   assert.equal(await p.evaluate(() => localStorage.getItem('aqw-rare-tracker:v1:auto')), 'true');
   await p.getByRole('button', {name: 'Disable automatic checks'}).click();
-  assert.match(await status.innerText(), /Automatic checks OFF.*Finishing a/s);
+  assert.match(await status.innerText(), /Finishing a/);
   await p.clock.runFor(12000);
   assert.deepEqual(await calls(p), ['/a']);
-  assert.match(await status.innerText(), /Idle/);
+  assert.equal(await p.locator('#first .aqw-activity').innerText(), '');
+  assert.ok(await p.locator('#first progress').isHidden());
   assert.equal(await p.evaluate(() => localStorage.getItem('aqw-rare-tracker:v1:auto')), 'false');
 });
 
@@ -167,10 +319,93 @@ test('manual work and cancellation are visible separately from the setting', asy
   const p = await open(t, '/new-releases', listing(row('a') + row('b')), { '/a': 'timeout' });
   const status = p.locator('#first [role=status]');
   await p.getByRole('button', { name: 'Check this tab' }).click();
-  assert.match(await status.innerText(), /Automatic checks OFF.*Manual scan .*Checking a/s);
+  assert.match(await status.innerText(), /Manual scan .*Checking a/);
+  assert.ok(await p.getByRole('button', { name: 'Enable automatic checks' }).isVisible());
+  assert.ok(await p.locator('#first progress').isVisible());
   await p.getByRole('button', { name: 'Cancel scan' }).click();
   assert.match(await status.innerText(), /Finishing a/);
   await p.clock.runFor(12000);
   assert.deepEqual(await calls(p), ['/a']);
-  assert.match(await status.innerText(), /Idle/);
+  assert.equal(await p.locator('#first .aqw-activity').innerText(), '');
+  assert.ok(await p.locator('#first progress').isHidden());
+});
+
+async function switchDate(p, toSecond) {
+  await p.evaluate(showSecond => {
+    first.hidden = showSecond;
+    second.style.display = showSecond ? '' : 'none';
+  }, toSecond);
+}
+const scan = p => p.getByRole('button', { name: 'Check this tab' }).click();
+const complete = 'Rare Tracker · Complete';
+const markers = p => p.locator('.yui-nav em .aqw-scan').evaluateAll(nodes =>
+  nodes.map(n => n.hidden ? '' : n.getAttribute('aria-label')));
+
+test('compact toolbar wraps and reports completed checks with unknown results', async t => {
+  const p = await open(t, '/new-releases', listing(row('a') + row('b')),
+    { '/a': detail(), '/b': 'fail' });
+  const bar = p.locator('#first .aqw-tracker');
+  assert.deepEqual(await markers(p), ['', '']);
+  const buttons = await bar.locator('button').evaluateAll(nodes => nodes.map(n => n.offsetTop));
+  assert.equal(new Set(buttons).size, 1);
+  await scan(p);
+  assert.equal(await bar.locator('progress').evaluate(el => el.position), 0.5);
+  await p.clock.runFor(2200);
+  assert.equal(await bar.locator('.aqw-summary').innerText(), 'Rare Tracker · 1 Going Rare · 2/2 checked · 1 unknown');
+  assert.deepEqual(await markers(p), [complete, '']);
+  assert.ok(await bar.locator('progress').isHidden());
+  await p.setViewportSize({ width: 320, height: 640 });
+  assert.ok(await bar.evaluate(el => el.scrollWidth <= el.clientWidth));
+});
+
+test('manual scans rotate across dates, including hidden panels, at the shared pace', async t => {
+  const p = await open(t, '/new-releases', listing(row('a') + row('b'), row('c') + row('d')),
+    { '/a': detail(), '/b': detail(), '/c': detail(), '/d': detail() });
+  await scan(p);
+  await switchDate(p, true);
+  await scan(p);
+  assert.deepEqual(await markers(p), ['Rare Tracker · Queued', 'Rare Tracker · Queued']);
+  const indicator = p.locator('.yui-nav em .aqw-scan').first();
+  const queuedBox = await indicator.boundingBox();
+  await p.clock.runFor(6500);
+  assert.deepEqual(await calls(p), ['/a', '/c', '/b', '/d']);
+  assert.ok(await p.evaluate(() => calls.slice(1).every(([, time], i) => time - calls[i][1] >= 2000)));
+  assert.deepEqual(await markers(p), [complete, complete]);
+  assert.deepEqual(await indicator.boundingBox(), queuedBox);
+  await switchDate(p, false);
+  assert.equal(await p.locator('#first .aqw-activity').innerText(), '');
+  assert.equal(await p.locator('#first .aqw-going-rare').count(), 2);
+});
+
+test('only the requesting date reports its item and cancelling a queued date is local', async t => {
+  const p = await open(t, '/new-releases', listing(row('armor') + row('cape')),
+    { '/armor': 'timeout', '/cape': detail() });
+  await scan(p);
+  await switchDate(p, true);
+  assert.deepEqual(await markers(p), ['Rare Tracker · Scanning', '']);
+  const activity = p.locator('#second .aqw-activity');
+  assert.equal(await activity.innerText(), '');
+  await scan(p);
+  assert.equal(await activity.innerText(), 'Manual scan · Queued');
+  assert.deepEqual(await markers(p), ['Rare Tracker · Scanning', 'Rare Tracker · Queued']);
+  await p.getByRole('button', { name: 'Cancel scan' }).click();
+  await p.clock.runFor(11000);
+  assert.deepEqual(await calls(p), ['/armor', '/cape']);
+  assert.equal(await activity.innerText(), '');
+  assert.deepEqual(await markers(p), [complete, '']);
+});
+
+test('dates share results but refreshing one never clears the other date', async t => {
+  const p = await open(t, '/new-releases', listing(row('blade')), { '/blade': detail() });
+  await scan(p);
+  await switchDate(p, true);
+  assert.equal(await p.locator('#second .aqw-going-rare').count(), 1);
+  await p.getByRole('button', { name: 'Refresh' }).click();
+  await switchDate(p, false);
+  assert.equal(await p.locator('#first .aqw-activity').innerText(), '');
+  assert.equal(await p.locator('#first .aqw-going-rare').count(), 1);
+  assert.deepEqual(await markers(p), [complete, 'Rare Tracker · Queued']);
+  await p.clock.runFor(2200);
+  assert.deepEqual(await calls(p), ['/blade', '/blade']);
+  assert.deepEqual(await markers(p), [complete, complete]);
 });
