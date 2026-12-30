@@ -4,7 +4,7 @@ An unofficial collection of browser userscripts for the AdventureQuest Worlds Wi
 
 ## First project: AQW Wiki Rare Tracker
 
-The goal is to help players discover items that are currently obtainable but are expected to become rare. Based on the project owner's description of the Wiki:
+The amber **Going Rare** hourglass helps players spot items worth checking before they disappear.
 
 | Item state | Rarity field | Official Rare indicator | Proposed behavior |
 | --- | --- | --- | --- |
@@ -13,21 +13,29 @@ The goal is to help players discover items that are currently obtainable but are
 | Already Rare | Any | Present | Preserve the Wiki's existing indicator |
 | Unknown | Missing, ambiguous, or failed to load | Unknown or absent | Do not label as upcoming rare |
 
-These conventions are working hypotheses to validate against actual Wiki pages before implementation. An upcoming rare label does not guarantee an item is still obtainable or predict when it will become unavailable.
+The script checks for the exact value `Rare Rarity` and no known retirement marker. It cannot confirm live availability or predict an end date.
 
-## Development status
+## Try the local build
 
-Planning and repository setup. No installable userscript or Greasy Fork release yet.
+1. In Tampermonkey, create a new script. Replace the editor contents with the entire [Rare Tracker userscript](scripts/rare-tracker/rare-tracker.user.js), including its metadata header, and save.
+2. Reload [New Releases](https://aqwwiki.wikidot.com/new-releases) and choose a date with item listings. A tracker bar appears in supported date panels. Look beside the existing icons on item links or open an [item page](https://aqwwiki.wikidot.com/permafrost-clawsuit). Hover or focus the hourglass for details.
+3. Check the item's acquisition source before farming. A blank row may still be unchecked. The script leaves the Wiki's own icons intact.
 
-- [ ] Explore and document Wiki page structures and rarity conventions.
-- [ ] Implement a rate-limited, cached rarity detector.
-- [ ] Add a distinct, accessible upcoming-rare indicator.
-- [ ] Test accuracy, failure handling, and browser compatibility.
-- [ ] Prepare a Tampermonkey-compatible release and publish on Greasy Fork.
+**Automatic checks are OFF by default.** The tracker can still display cached results and inspect an item page you open without making background requests. The status bar shows ON or OFF separately from the current activity, including the date and item being checked.
+
+- **Check this tab** runs a one-time manual scan including offscreen items. **Refresh** rechecks the whole date, subject to the failure cooldown. Neither action enables automatic checks.
+- **Enable automatic checks** scans visible rows, prioritizing hover and keyboard focus. Automatic checks stop at 20 requests per date per page load. Your selection persists across visits.
+- **Disable automatic checks** stops automatic scheduling. **Cancel scan** stops manual scheduling for that date. A request already sent can finish, and the tracker identifies it until it ends.
+
+The script uses only the HTTPS Wiki host and has no runtime dependencies. Results and the automatic check preference use the Wiki origin's local storage. This development build has not been published.
+
+## Browser tests
+
+With Node.js 22+ and Edge installed, run `npm ci` and `npm test`. Set `BROWSER_CHANNEL=chrome` to use an installed Chrome instead. Playwright Core is test-only. The suite uses synthetic pages and mocked requests.
 
 ## Repository layout
 
-- `scripts/rare-tracker/`: planned first userscript.
+- `scripts/rare-tracker/`: standalone Tampermonkey script.
 - `tests/`: automated tests and minimal test fixtures.
 - `docs/`: design and research documentation.
 - `.github/`: future GitHub workflows and community configuration.
