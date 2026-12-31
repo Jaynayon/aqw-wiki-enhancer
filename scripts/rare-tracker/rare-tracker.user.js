@@ -1,8 +1,11 @@
 // ==UserScript==
 // @name         AQW Wiki Rare Tracker
 // @namespace    https://github.com/Jaynayon/aqw-wiki-enhancer
-// @version      0.1.1
-// @description  Mark potential Going Rare items on New Releases and item pages.
+// @version      1.0.0
+// @description  Spot potential Going Rare items on the AQW Wiki with hourglass badges, New Releases filters and optional automatic checks.
+// @author       Jaynayon
+// @homepageURL  https://github.com/Jaynayon/aqw-wiki-enhancer
+// @supportURL   https://github.com/Jaynayon/aqw-wiki-enhancer/issues
 // @match        https://aqwwiki.wikidot.com/*
 // @run-at       document-idle
 // @noframes

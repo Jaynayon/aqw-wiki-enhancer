@@ -1,4 +1,8 @@
-# Rare Tracker — development build 0.1.1
+# Rare Tracker — 1.0.0 (unreleased)
+
+## Distribution
+
+Use manual synchronization from the [GitHub source file](https://raw.githubusercontent.com/Jaynayon/aqw-wiki-enhancer/master/scripts/rare-tracker/rare-tracker.user.js). Keep the [Greasy Fork description](greasy-fork-description.md) and [changelog](../CHANGELOG.md) in Git. After maintainer approval, verify the version on GitHub before importing or manually syncing it. Do not enable automatic sync or webhooks.
 
 ## Problem
 
